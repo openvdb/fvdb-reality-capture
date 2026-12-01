@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from fvdb_reality_capture import CameraModel
-from fvdb_reality_capture.sfm_scene import SfmCameraMetadata, SfmPosedImageMetadata
+from fvdb_reality_capture.sfm_scene import DepthMapAttribute, SfmCameraMetadata, SfmPosedImageMetadata
 from fvdb_reality_capture.sfm_scene.sfm_metadata import (
     _as_packed_distortion_coeffs,
     _legacy_camera_type_to_camera_model,
@@ -309,12 +309,10 @@ class SfmCameraMetadataTests(unittest.TestCase):
             camera.resize(new_width=10, new_height=-1)
 
 
-@pytest.mark.parametrize("camera_model", [CameraModel.PINHOLE, CameraModel.ORTHOGRAPHIC])
-@pytest.mark.parametrize("scale", [0.5, 1.0, 2.5])
-def test_similarity_preserves_image_projections(camera_model, scale):
+def _make_posed_image(camera_model):
     camera = SfmCameraMetadataTests._make_camera(camera_model)
     pose = np.array([[0.0, 0.0, 1.0, 3.0], [0.0, 1.0, 0.0, -2.0], [-1.0, 0.0, 0.0, 1.0], [0.0, 0.0, 0.0, 1.0]])
-    image = SfmPosedImageMetadata(
+    return SfmPosedImageMetadata(
         world_to_camera_matrix=np.linalg.inv(pose),
         camera_to_world_matrix=pose,
         camera_metadata=camera,
@@ -324,6 +322,14 @@ def test_similarity_preserves_image_projections(camera_model, scale):
         point_indices=None,
         image_id=0,
     )
+
+
+@pytest.mark.parametrize("camera_model", [CameraModel.PINHOLE, CameraModel.ORTHOGRAPHIC])
+@pytest.mark.parametrize("scale", [0.5, 1.0, 2.5])
+def test_similarity_preserves_image_projections(camera_model, scale):
+    image = _make_posed_image(camera_model)
+    camera = image.camera_metadata
+    pose = image.camera_to_world_matrix
     transform = np.array(
         [[0.0, -scale, 0.0, 4.0], [scale, 0.0, 0.0, 1.0], [0.0, 0.0, scale, -3.0], [0.0, 0.0, 0.0, 1.0]]
     )
@@ -340,6 +346,44 @@ def test_similarity_preserves_image_projections(camera_model, scale):
         rotation = transformed.camera_to_world_matrix[:3, :3]
         np.testing.assert_allclose(rotation.T @ rotation, np.eye(3), atol=1e-12)
     np.testing.assert_allclose(actual_xy, expected_xy, atol=1e-12)
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("scale, perturbation", [(2.5, 1e-5), (0.005, 2e-4)])
+@pytest.mark.parametrize("affine_noise", [0.0, 1e-9])
+def test_transform_perturbed_similarity_matches_depth_scale(dtype, scale, perturbation, affine_noise):
+    image = _make_posed_image(CameraModel.PINHOLE)
+    transform = np.array(
+        [[0, -scale, 0, 4], [scale, 0, 0, 1], [0, 0, scale * (1 + perturbation), -3], [0, 0, 0, 1]],
+        dtype=dtype,
+    )
+    transform[3, 0] = affine_noise
+    transformed = image.transform(transform)
+    depth = DepthMapAttribute(["depth.npy"], unit_scale=0.001)
+    transformed_depth = depth.on_spatial_transform(transform)
+
+    # Both paths must use the same mean scale even with float32/normalization round-off.
+    depth_scale = transformed_depth.unit_scale / depth.unit_scale
+    composed = transform @ image.camera_to_world_matrix
+    np.testing.assert_allclose(transformed.origin, composed[:3, 3], atol=1e-12)
+    rotation = transformed.camera_to_world_matrix[:3, :3]
+    np.testing.assert_allclose(rotation.T @ rotation, np.eye(3), atol=5e-4)
+
+    point = np.array([0.5, -1.0, 4.0, 1.0])
+    camera_point = transformed.world_to_camera_matrix @ transform @ image.camera_to_world_matrix @ point
+    np.testing.assert_allclose(camera_point[2], point[2] * depth_scale, atol=1e-12)
+
+
+@pytest.mark.parametrize("perturbation, warns", [(5e-4, True), (0.5, False)])
+def test_transform_nonuniform_scale_warning(perturbation, warns, caplog):
+    image = _make_posed_image(CameraModel.PINHOLE)
+    transform = np.diag([2.5, 2.5, 2.5 * (1 + perturbation), 1.0])
+    transformed = image.transform(transform)
+
+    np.testing.assert_allclose(transformed.camera_to_world_matrix, transform @ image.camera_to_world_matrix)
+    with pytest.raises(ValueError, match="similarity"):
+        DepthMapAttribute(["depth.npy"]).on_spatial_transform(transform)
+    assert ("retaining scale in the camera pose" in caplog.text) == warns
 
 
 if __name__ == "__main__":

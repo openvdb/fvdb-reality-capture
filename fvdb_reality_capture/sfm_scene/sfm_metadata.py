@@ -1,11 +1,16 @@
 # Copyright Contributors to the OpenVDB Project
 # SPDX-License-Identifier: Apache-2.0
 #
+import logging
 from typing import Any
 
 import numpy as np
 
 from ..enums import CameraModel
+
+# Shared with metric depth maps; allow round-off from normalization's accumulated outer products.
+_SIMILARITY_RTOL = 1e-4
+_SIMILARITY_ATOL = 1e-6
 
 _DISTORTION_COEFFS_SHAPE = (12,)
 """
@@ -546,14 +551,20 @@ class SfmPosedImageMetadata:
         scales = np.linalg.svd(linear, compute_uv=False)
         if (
             self.camera_metadata.camera_model != CameraModel.ORTHOGRAPHIC
-            and np.array_equal(transformation_matrix[3], [0, 0, 0, 1])
+            and np.allclose(transformation_matrix[3], [0, 0, 0, 1])
             and np.linalg.det(linear) > 0
-            and np.allclose(scales, scales[0], rtol=1e-6, atol=0)
         ):
-            # Directions rotate, while the camera center follows the same similarity as the points.
-            scale = scales.mean()
-            column_scales = np.array([scale, scale, scale, 1], dtype=scales.dtype)
-            new_camera_to_world_matrix = new_camera_to_world_matrix / column_scales
+            if np.allclose(scales, scales[0], rtol=_SIMILARITY_RTOL, atol=_SIMILARITY_ATOL):
+                # Directions rotate, while the camera center follows the same similarity as the points.
+                scale = scales.mean()
+                column_scales = np.array([scale, scale, scale, 1], dtype=scales.dtype)
+                new_camera_to_world_matrix = new_camera_to_world_matrix / column_scales
+            elif np.allclose(scales, scales[0], rtol=10 * _SIMILARITY_RTOL, atol=_SIMILARITY_ATOL):
+                logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}").warning(
+                    "Spatial transform has nearly uniform scale but exceeds the similarity tolerance "
+                    "(singular values %s); retaining scale in the camera pose.",
+                    scales,
+                )
         new_world_to_camera_matrix = np.linalg.inv(new_camera_to_world_matrix)
 
         return SfmPosedImageMetadata(
