@@ -133,7 +133,8 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
         path_lower = path.lower()
         if path_lower.endswith((".jpg", ".jpeg", ".png")):
             encoded = torchvision.io.read_file(path)
-            raster = torchvision.io.decode_image(encoded)
+            mode = torchvision.io.ImageReadMode.UNCHANGED if is_mask else torchvision.io.ImageReadMode.RGB
+            raster = torchvision.io.decode_image(encoded, mode=mode)
             if is_mask:
                 raster = raster[0]
         else:

@@ -96,6 +96,16 @@ class GaussianSplatDatasetTests(unittest.TestCase):
 
         self.assertAlmostEqual(float(camera_metadata.distortion_coeffs[0]), 0.1)
 
+    def test_decode_image_converts_to_rgb(self):
+        expected = torch.full((3, 8, 10), 64, dtype=torch.uint8)
+        for filename, channels in (("gray.jpg", 1), ("gray.png", 1), ("rgba.png", 4)):
+            with self.subTest(filename=filename):
+                path = self.root / filename
+                self.assertTrue(cv2.imwrite(str(path), np.full((8, 10, channels), 64, dtype=np.uint8)))
+                image = SfmDataset._decode_image(str(path))
+                torch.testing.assert_close(image, expected)
+                self.assertTrue(image.is_contiguous())
+
     def test_dataset_caches_images_and_masks_in_shared_memory(self):
         scene, _ = self._make_scene(with_mask=True)
 
