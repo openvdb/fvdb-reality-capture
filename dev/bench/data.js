@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1795879853652,
+  "lastUpdate": 1796125472134,
   "repoUrl": "https://github.com/openvdb/fvdb-reality-capture",
   "entries": {
     "fvdb-reality-capture Benchmark with pytest-benchmark": [
@@ -20219,6 +20219,133 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00021335389141894978",
             "extra": "mean: 12.635904227259042 msec\nrounds: 88"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Jonathan Swartz",
+            "username": "swahtz",
+            "email": "jonathan@jswartz.info"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "6ef068b49085d44e12cb60c02339e5d279eacad1",
+          "message": "Fix NameError in frgs reconstruct --nchunks and skip empty chunks (#381)\n\nFixes #380\n\n## Why\n\nGARfVDB (#308) moved `SceneTransformConfig` out of\n`cli/frgs/_reconstruct.py` and dropped `CropScene` from its imports, but\n`_run_chunked_reconstruction` still uses it. Every chunked\nreconstruction (`frgs reconstruct --nchunks` with anything other than `1\n1 1`) has failed with `NameError: name 'CropScene' is not defined` since\nthen.\n\n## What changed\n\n- **Restore the `CropScene` import.** This is the fix for #380.\n- **Actually skip chunks with 0 Gaussians.** The code logged \"This chunk\nwill be skipped during merging\" but still saved and merged the chunk,\nand merging an empty model crashes (`RuntimeError: tensor does not have\na device`). The chunk is now left out, and if every chunk is empty the\ncommand raises a clear `RuntimeError` instead of crashing in the merge.\n- **Skip chunks with too few points before training them.** Corner\nchunks in a 3D grid are often empty. Before, they went through model\nsetup and training anyway. A chunk with fewer than 2 points is now\nskipped with a warning before training starts.\n- **Fix infinite starting sizes for tiny scenes.** Model setup sizes\neach starting Gaussian from its 3 nearest neighbours. With 2 or 3 points\nthere aren't 3 neighbours, so it got infinite sizes and trained on\ngarbage without any error. It now uses the neighbours that exist. A\nscene with 0 or 1 points has no neighbours at all, so\n`GaussianSplatReconstruction` model setup now raises a `ValueError` for\nit. This covers unchunked runs and library callers, and the CLI's chunk\nskip uses the same threshold.\n- **Keep points on chunk edges.** `CropScene` keeps only points strictly\ninside its box. With `--chunk-overlap-pct 0`, the scene's outermost\npoints, and any point exactly on a boundary between chunks, ended up in\nno chunk. `get_crop_bboxes` now pads every face by a small margin, sized\nso it doesn't round away for large float32 (ECEF) coordinates.\n- **Same 0-Gaussian handling in unchunked runs.** An unchunked run that\nends with 0 Gaussians now raises the same kind of error as the chunked\npath, instead of writing an empty file.\n- **Check chunking flags before doing any work.** `--nchunks` and\n`--chunk-overlap-pct` were checked only after the dataset had loaded and\nthe log directory had been created, so a bad flag left that directory\nbehind. They're now checked first in `execute()`, and also in\n`get_crop_bboxes`.\n- **Drop `delete=True` from `tempfile.TemporaryDirectory()`.** It's the\ndefault, and the keyword only exists from Python 3.12 (ruff targets\n3.11).\n- **Comment and log fixes.** Log messages now number chunks the same way\nthroughout (`i/N`). The overlap range is `[0, 1)`, which is what\n`execute()` checks, not `[0, 1]`. `remove_gaussians_outside_scene_bbox`\nremoves Gaussians during refinement; it doesn't stop them being\ninitialized outside the chunk.\n\nEverything after the import fix is in the same code path, which couldn't\nrun before it, or is the matching check in the unchunked path.\n\n## Tests\n\n`tests/unit/test_reconstruct_cli.py` (new) runs\n`_run_chunked_reconstruction` on a small synthetic scene: two point\nclusters, three cameras, and no images on disk. Training is mocked, so\nthe stand-in \"optimized\" model has one splat per point in the chunk. The\nreal `CropScene` cropping, the per-chunk PLY save, the merge, and the\nfinal save all run. No dataset download is needed, and the tests take\nabout 6 seconds.\n\n- `test_chunks_are_cropped_and_merged`: with `--nchunks 2 1 1`, each\nchunk holds only the points inside its bounding box, every point lands\nin exactly one chunk, and the merged PLY holds all of them.\n- `test_empty_chunk_is_skipped`: when one chunk produces 0 Gaussians,\nthe merged PLY holds only the other chunk's splats.\n- `test_all_chunks_empty_raises`: when every chunk is empty, the command\nraises the new error and writes no output.\n- `test_sparse_chunk_is_skipped_before_training`: a chunk with 1 point\nis never trained, and the merged PLY holds the other chunk.\n- `test_too_few_points_to_initialize_raises`: building a reconstruction\n(real `from_sfm_scene`, not mocked) from 1 point raises `ValueError`.\n- `test_few_points_initialize_finite_scales`: model setup (called\ndirectly, since the synthetic scene has no images to load) gives finite\nstarting sizes for 2 and 3 points.\n- `test_single_reconstruction_with_zero_gaussians_raises`: an unchunked\nrun with 0 Gaussians raises and writes nothing.\n- `CropBboxesTest` (no CUDA needed): with overlap 0, points on the outer\nfaces and on the chunk boundary all land in a chunk, including at\nfloat32 ECEF-scale coordinates. Invalid `--nchunks` and overlap values\nraise in `get_crop_bboxes`, and in `execute()` before the dataset is\nloaded.\n\nI checked that the tests catch the bugs:\n\n| Change reverted | Result |\n|---|---|\n| `CropScene` import removed (current `main`) | All three tests fail\nwith `NameError` |\n| Empty-chunk `continue` removed | `test_empty_chunk_is_skipped` fails\n(`tensor does not have a device`) |\n| No bbox padding | Both overlap-0 tests fail |\n| Padding relative to scene size only | The float32 ECEF test fails |\n| Too-few-points chunk skip removed |\n`test_sparse_chunk_is_skipped_before_training` fails |\n| Too-few-points check in model setup removed |\n`test_too_few_points_to_initialize_raises` fails |\n\nThe table above was run before the tiny-scene follow-up commit.\n`test_few_points_initialize_finite_scales` and the updated point counts\nin the two tests above haven't been run locally; CI runs them.\n| Unchunked 0-Gaussian check removed |\n`test_single_reconstruction_with_zero_gaussians_raises` fails |\n| Early flag check in `execute()` removed |\n`test_invalid_chunking_raises` fails |\n\n## Not in this PR\n\n- CI only runs ruff's formatting and import-order checks, which is why\nthis wasn't caught. Adding `F821` (undefined name) would catch it, but\nthat first needs a fix to two string annotations in\n`sfm_scene/scene_attribute.py`.\n\n## Test plan\n\n```\nruff check --select I .\nruff format --check .\ncd tests && pytest -v unit/test_reconstruct_cli.py unit/test_garfvdb_cli.py\n```\n\nAll pass locally (CUDA available).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nSigned-off-by: Jonathan Swartz <jonathan@jswartz.info>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-11-25T23:09:38Z",
+          "url": "https://github.com/openvdb/fvdb-reality-capture/commit/6ef068b49085d44e12cb60c02339e5d279eacad1"
+        },
+        "date": 1796125470944,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00000664]",
+            "value": 7591.483119063612,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000010501277221716415",
+            "extra": "mean: 131.72656572057915 usec\nrounds: 6832"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00000664]",
+            "value": 904.889434280079,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000027823633487136216",
+            "extra": "mean: 1.1051073889437002 msec\nrounds: 1013"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00000664]",
+            "value": 812.0605487125833,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000019198572327274614",
+            "extra": "mean: 1.2314352686943977 msec\nrounds: 789"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00000664]",
+            "value": 210.06777661291719,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005381851843011373",
+            "extra": "mean: 4.7603683731211035 msec\nrounds: 2128"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00006640]",
+            "value": 339.00350838002953,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000505578242822888",
+            "extra": "mean: 2.9498219790663067 msec\nrounds: 6640"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00006640]",
+            "value": 149.39180853312718,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009562892553802086",
+            "extra": "mean: 6.693807443788011 msec\nrounds: 169"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00006640]",
+            "value": 104.20754109356083,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009164413596075392",
+            "extra": "mean: 9.59623449038269 msec\nrounds: 104"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00006640]",
+            "value": 28.81638941261536,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003902164995337996",
+            "extra": "mean: 34.70247384851815 msec\nrounds: 1888"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00016600]",
+            "value": 276.3788859227247,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006134689723283997",
+            "extra": "mean: 3.6182214016145906 msec\nrounds: 6820"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00016600]",
+            "value": 111.55338806839248,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00013208119328534567",
+            "extra": "mean: 8.964317599989954 msec\nrounds: 125"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00016600]",
+            "value": 79.99685007519273,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007256351288187838",
+            "extra": "mean: 12.500492195130859 msec\nrounds: 82"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00016600]",
+            "value": 22.413038696149727,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004942848485606444",
+            "extra": "mean: 44.61688633820933 msec\nrounds: 1981"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00000664]",
+            "value": 774.5210458646717,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000029538568171962204",
+            "extra": "mean: 1.2911205000034631 msec\nrounds: 846"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00006640]",
+            "value": 103.29585046189536,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000131754325549224",
+            "extra": "mean: 9.68093099121042 msec\nrounds: 114"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00016600]",
+            "value": 80.5436950641706,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00019077305101326052",
+            "extra": "mean: 12.415621101108934 msec\nrounds: 89"
           }
         ]
       }
