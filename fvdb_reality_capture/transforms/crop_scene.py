@@ -18,6 +18,11 @@ from fvdb_reality_capture.sfm_scene import SfmCache, SfmPosedImageMetadata, SfmS
 from .base_transform import BaseTransform, transform
 
 
+def _is_real_number(value) -> bool:
+    """Return whether ``value`` is a real int or float (numpy scalars included), excluding ``bool``."""
+    return isinstance(value, (int, float, np.integer, np.floating)) and not isinstance(value, (bool, np.bool_))
+
+
 def _crop_scene_to_bbox(
     input_scene: SfmScene,
     transform_name: str,
@@ -41,15 +46,16 @@ def _crop_scene_to_bbox(
         description=f"Image masks ({mask_format}) for cropping to bounding box {bbox}",
     )
 
-    # Create a mask over all the points which are inside the bounding box
+    # Create a mask over all the points which are inside the bounding box. The bounds are inclusive so that points
+    # lying on the box (e.g. the extreme points used to build the box in CropSceneToPoints) are kept.
     points_mask = np.logical_and.reduce(
         [
-            input_scene.points[:, 0] > bbox[0],
-            input_scene.points[:, 0] < bbox[3],
-            input_scene.points[:, 1] > bbox[1],
-            input_scene.points[:, 1] < bbox[4],
-            input_scene.points[:, 2] > bbox[2],
-            input_scene.points[:, 2] < bbox[5],
+            input_scene.points[:, 0] >= bbox[0],
+            input_scene.points[:, 0] <= bbox[3],
+            input_scene.points[:, 1] >= bbox[1],
+            input_scene.points[:, 1] <= bbox[4],
+            input_scene.points[:, 2] >= bbox[2],
+            input_scene.points[:, 2] <= bbox[5],
         ]
     )
 
@@ -86,7 +92,9 @@ def _crop_scene_to_bbox(
             )
             output_cache.clear_current_folder()
             regenerate_cache = True
-        elif not np.allclose(cached_transform, input_scene.transformation_matrix):
+        # Use an absolute tolerance only: with the default rtol, translations at ECEF magnitudes (~6.4e6 m) would
+        # match within tens of meters, and stale masks would be reused.
+        elif not np.allclose(cached_transform, input_scene.transformation_matrix, rtol=0.0, atol=1e-6):
             logger.info(
                 f"Cached transform does not match input scene transform. Clearing the cache and regenerating transform."
             )
@@ -289,7 +297,7 @@ class CropScene(BaseTransform):
 
     """
 
-    version = "1.0.0"
+    version = "1.1.0"
 
     def __init__(
         self,
@@ -307,13 +315,31 @@ class CropScene(BaseTransform):
                 pixels corresponding to regions outside the cropped scene. If set to ``True``, existing masks
                 will be loaded and composited with the new mask. Defaults to ``True``. The resulting composited
                 mask will allow a pixel to be valid if it is valid in both the existing and new mask.
+
+        Raises:
+            ValueError: If ``bbox`` does not have exactly 6 elements, contains non-finite values, or has a min
+                coordinate greater than the corresponding max coordinate.
+            TypeError: If ``bbox`` is not a rank-0 or rank-1 numeric value.
         """
         super().__init__()
-        bbox = to_VecNf(bbox, 6, dtype=torch.float64).numpy()
+        # Check the element count before to_VecNf, which would otherwise broadcast a scalar to all 6 entries
+        num_elements = bbox.numel() if isinstance(bbox, torch.Tensor) else np.size(bbox)
+        if num_elements != 6:
+            raise ValueError(
+                f"Bounding box must have 6 elements (min_x, min_y, min_z, max_x, max_y, max_z), got {num_elements}."
+            )
+        # to_VecNf keeps the input's device and returns a view of float64 ndarray/tensor inputs, so move it to the
+        # CPU and copy to avoid aliasing the caller's buffer
+        bbox = to_VecNf(bbox, 6, dtype=torch.float64).detach().cpu().numpy().copy()
         self._logger = logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
-        if not len(bbox) == 6:
-            raise ValueError("Bounding box must be a tuple of the form (min_x, min_y, min_z, max_x, max_y, max_z).")
-        self._bbox = np.asarray(bbox).astype(np.float64)
+        if not np.all(np.isfinite(bbox)):
+            raise ValueError(f"Bounding box must be finite, got {bbox}.")
+        if np.any(bbox[:3] > bbox[3:]):
+            raise ValueError(
+                f"Bounding box must be of the form (min_x, min_y, min_z, max_x, max_y, max_z) with min <= max, "
+                f"got {bbox}."
+            )
+        self._bbox = bbox
         self._mask_format = mask_format
         if self._mask_format not in ["png", "jpg", "npy"]:
             raise ValueError(
@@ -363,7 +389,7 @@ class CropScene(BaseTransform):
         return {
             "name": self.name(),
             "version": self.version,
-            "bbox": self._bbox,
+            "bbox": self._bbox.copy(),
             "mask_format": self._mask_format,
             "composite_into_existing_masks": self._composite_with_existing_masks,
         }
@@ -380,12 +406,8 @@ class CropScene(BaseTransform):
         Returns:
             output_scene (SfmScene): The cropped scene.
         """
-        # Ensure the bounding box is a numpy array of length 6
-        bbox = np.asarray(self._bbox, dtype=np.float64)
-        if bbox.shape != (6,):
-            raise ValueError("Bounding box must be a 1D array of shape (6,)")
-
-        self._logger.info(f"Cropping scene to bounding box: {self._bbox}")
+        bbox = self._bbox
+        self._logger.info(f"Cropping scene to bounding box: {bbox}")
 
         return _crop_scene_to_bbox(
             input_scene=input_scene,
@@ -422,7 +444,7 @@ class CropSceneToPoints(BaseTransform):
         The margin is specified as a fraction of the bounding box size. For example, a margin of 0.1 will expand the
         bounding box by 10% (5% in all directions). So if the scene's bounding box is ``(0, 0, 0)`` to ``(1, 1, 1)``,
         a margin of ``0.1`` will result in a bounding box of ``(-0.05, -0.05, -0.05)`` to ``(1.05, 1.05, 1.05)``.
-        The margin can also be negative to shrink the bounding box.
+        The margin can also be negative to shrink the bounding box, but must be greater than ``-1``.
 
     Example usage:
 
@@ -446,7 +468,7 @@ class CropSceneToPoints(BaseTransform):
 
     """
 
-    version = "1.0.0"
+    version = "2.0.0"
 
     def __init__(
         self,
@@ -462,14 +484,19 @@ class CropSceneToPoints(BaseTransform):
                 Can be negative to shrink the bounding box. This is a fraction of the bounding box size.
                 For example, a margin of ``0.1`` will expand the bounding box by 10% (5% in all directions),
                 while a margin of ``-0.1`` will shrink the bounding box by 10% (-5% in all directions).
-                Defaults to ``0.0``.
+                Must be a finite number greater than ``-1.0``. Defaults to ``0.0``.
             mask_format (Literal["png", "jpg", "npy"]): The format to save the masks in. Defaults to "png".
             composite_with_existing_masks (bool): Whether to composite the masks generated into existing masks for
                 pixels corresponding to regions outside the cropped scene. If set to True, existing masks
                 will be loaded and composited with the new mask. Defaults to True.
+
+        Raises:
+            ValueError: If ``margin`` is not a finite number greater than ``-1.0``.
         """
         super().__init__()
         self._logger = logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
+        if not _is_real_number(margin) or not np.isfinite(margin) or margin <= -1.0:
+            raise ValueError(f"Margin must be a finite number greater than -1.0, got {margin!r}.")
         self._margin = margin
 
         self._mask_format = mask_format
@@ -497,6 +524,9 @@ class CropSceneToPoints(BaseTransform):
         Args:
             state_dict (dict[str, Any]): A dictionary containing information to serialize/deserialize the transform.
 
+        A state dictionary saved by version ``1.0.0`` of this transform has its margin multiplied by 4, since that
+        version padded each side by ``2 * margin * size`` rather than the documented ``0.5 * margin * size``.
+
         Returns:
             transform (:class:`CropSceneToPoints`): An instance of the :class:`CropSceneToPoints` transform loaded
                 from the state dictionary.
@@ -504,8 +534,15 @@ class CropSceneToPoints(BaseTransform):
         margin = state_dict.get("margin", None)
         if margin is None:
             raise ValueError("State dictionary must contain 'margin' key with margin value.")
-        if not isinstance(margin, (float, int)):
-            raise ValueError("Margin must be a non-negative float.")
+        if not _is_real_number(margin):
+            raise ValueError(f"Margin must be a number, got {type(margin).__name__}.")
+        # Version 1.0.0 padded each side by margin * size / 0.5 (2 * margin * size) instead of the documented
+        # 0.5 * margin * size. Scale the margin so a saved 1.0.0 transform reproduces the padding it was saved with
+        # (its bounds were exclusive and float32; they are now inclusive and float64).
+        if state_dict.get("version") == "1.0.0":
+            if margin <= -0.25:
+                raise ValueError(f"Version 1.0.0 margin {margin} produced an empty bounding box; it must be > -0.25.")
+            margin = 4.0 * margin
 
         mask_format = state_dict.get("mask_format", None)
         if mask_format is None:
@@ -550,11 +587,19 @@ class CropSceneToPoints(BaseTransform):
 
         Returns:
             output_scene (SfmScene): The cropped scene.
+
+        Raises:
+            ValueError: If the input scene has no points, or all of its points lie at a single location.
         """
+        if input_scene.points.shape[0] == 0:
+            raise ValueError("Cannot crop to the points of a scene with no points.")
         points_min = input_scene.points.min(axis=0)
         points_max = input_scene.points.max(axis=0)
         box_size = points_max - points_min
-        padding = self._margin * box_size / 0.5
+        if np.all(box_size == 0):
+            raise ValueError("Cannot crop to the points of a scene whose points all lie at a single location.")
+        # The margin is a fraction of the box size split evenly between both sides (see the class docstring).
+        padding = 0.5 * self._margin * box_size
         points_min -= padding
         points_max += padding
         bbox = np.array(
