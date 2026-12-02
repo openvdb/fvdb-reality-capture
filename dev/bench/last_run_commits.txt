@@ -1,2 +1,2 @@
-fvdb_core: a7dc3854799a29d47c2269fce065ba26992bf31d
-fvdb_reality_capture: 6ef068b49085d44e12cb60c02339e5d279eacad1
+fvdb_core: e7f814b64284f2cf2a5b69d2df021e1b136e3d42
+fvdb_reality_capture: 6fb7a7e8c13f803d66f821a77a22437dedd6304a
