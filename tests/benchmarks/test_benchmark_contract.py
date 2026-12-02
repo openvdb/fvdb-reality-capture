@@ -6,9 +6,9 @@ import pathlib
 
 import cv2
 import numpy as np
-import point_cloud_utils as pcu
 import pytest
 import torch
+import trimesh
 
 from fvdb_reality_capture import CameraModel
 from fvdb_reality_capture.radiance_fields import (
@@ -183,8 +183,8 @@ def test_benchmark_smoke_pipeline_on_gpu(tmp_path: pathlib.Path):
 
     # Create pointcloud.ply
     points = np.array([[0.0, 0.0, 1.0], [0.1, 0.0, 1.0], [0.0, 0.1, 1.0]], dtype=np.float32)
-    colors = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], dtype=np.float32)
-    pcu.save_mesh_vc(str(data_dir / "pointcloud.ply"), points, colors)
+    colors = np.array([[255, 0, 0], [0, 255, 0], [0, 0, 255]], dtype=np.uint8)
+    trimesh.PointCloud(points, colors=colors).export(str(data_dir / "pointcloud.ply"))
 
     # Build scene
     sfm_scene = SfmScene.from_simple_directory(data_dir)
@@ -215,7 +215,7 @@ def test_benchmark_smoke_pipeline_on_gpu(tmp_path: pathlib.Path):
     camera_model = CameraModel(int(sample["camera_model"]))
     distortion_coeffs = sample["distortion_coeffs"].unsqueeze(0).cuda()
     image = torch.from_numpy(sample["image"]).unsqueeze(0).cuda() / 255.0
-    height, width = image.shape[1:3]
+    height, width = image.shape[-2:]
 
     projected = runner.model.project_gaussians_for_images(
         world_to_camera_matrices=world_to_camera,
@@ -239,7 +239,7 @@ def test_benchmark_smoke_pipeline_on_gpu(tmp_path: pathlib.Path):
         crop_origin_h=0,
         tile_size=runner.config.tile_size,
     )
-    loss = torch.nn.functional.l1_loss(colors, image)
+    loss = torch.nn.functional.l1_loss(colors.permute(0, 3, 1, 2).contiguous(), image)
     loss.backward()
 
     # Round-trip checkpoint load

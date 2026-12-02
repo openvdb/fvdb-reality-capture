@@ -3,16 +3,19 @@ fVDB-Reality-Capture Version History
 
 ## Version 0.7.0 - In Development
 
-*29 commits, 103 files changed, 4 contributors.*
+*33 commits, 120 files changed, 4 contributors.*
 
-This release tracks fVDB 0.7.0 and adds a composable, differentiable Gaussian splatting API. It fixes optimizer scaling and learning-rate scheduling for batched training, preserves precision in georeferenced COLMAP scenes, and improves wheel publishing and benchmark infrastructure.
+This release tracks fVDB 0.7.0 and adds a composable, differentiable Gaussian splatting API. It fixes optimizer scaling and learning-rate scheduling for batched training, camera poses under similarity transforms, and chunked reconstruction, reduces reconstruction overhead, preserves precision in georeferenced COLMAP scenes, and improves wheel publishing and benchmark infrastructure.
 
 **Highlights:**
 
 - Added differentiable Gaussian rendering stages in `fvdb_reality_capture.functional`, backed by the public fVDB-core kernels.
 - Corrected the means learning-rate schedule and Adam momentum scaling for batched reconstruction.
+- Kept perspective camera poses rigid under similarity transforms, which lets 3DGUT reconstructions converge.
+- Reduced Gaussian reconstruction overhead with contiguous CHW dataset images and fVDB-core's fused L1/SSIM loss. `SfmDataset` images are now CHW, a breaking change.
+- Fixed chunked reconstruction (`frgs reconstruct --nchunks`).
 - Preserved double precision for COLMAP points and saved scene georeferencing data.
-- Reduced runtime dependencies and added provenance attestations for published wheels.
+- Replaced `point-cloud-utils` with `trimesh` for mesh and point cloud I/O, reduced runtime dependencies, and added provenance attestations for published wheels.
 
 **Contributors:** @swahtz, @matthewdcong, @harrism, @jamesfisher-geo
 
@@ -27,6 +30,15 @@ This release tracks fVDB 0.7.0 and adds a composable, differentiable Gaussian sp
 
 ### Reconstruction & Scene Handling
 
+**Breaking API Changes:**
+
+- Changed `SfmDataset` images from HWC to contiguous CHW layout for both cached tensors and uncached NumPy arrays. Image height and width are now the last two dimensions (#383 - @matthewdcong).
+
+**Changes and Fixes:**
+
+- Reduced Gaussian reconstruction overhead, particularly for multi-GPU training. Dataset images stay in contiguous CHW layout, the loss uses fVDB-core's fused L1/SSIM kernel, which normalizes unmasked uint8 targets itself instead of on the host, and unused projection outputs no longer get zero-filled gradients (#383 - @matthewdcong).
+- Kept perspective camera poses rigid under similarity transforms: camera centers get the full transform while the camera axes stay orthonormal. Scaled poses gave wrong camera centers to world-space rendering and spherical harmonics evaluation, and 3DGUT reconstructions on MipNeRF 360 failed to converge. Orthographic camera poses keep their scale, since removing it would change their projections (#382 - @matthewdcong).
+- Fixed `frgs reconstruct --nchunks`, which failed with a `NameError` for any chunk count other than `1 1 1`. Chunked runs now skip empty and sparse chunks instead of crashing in the merge, keep points that lie on chunk boundaries, and check chunking flags before loading the dataset. Model setup gives finite initial scales for scenes with 2 or 3 points and raises a `ValueError` for fewer than 2 (#381 - @swahtz).
 - Switched to exponential Adam momentum scaling to keep momentum coefficients valid at large batch sizes (#341 - @matthewdcong).
 - Fixed means learning-rate decay to use the planned number of optimizer steps, accounting for batch size and `max_steps` for both standard and MCMC optimizers (#342 - @swahtz).
 - Kept COLMAP points in float64 through scene normalization, and preserved point, bounding-box, and transform precision on scene reload. This avoids collapsing nearby ECEF points and shifting a saved scene's georeference (#340 - @jamesfisher-geo).
@@ -36,6 +48,7 @@ This release tracks fVDB 0.7.0 and adds a composable, differentiable Gaussian sp
 ### Dependencies & Documentation
 
 - Raised the minimum fVDB-core version to `0.7.0dev0` and requested its `viewer` extra. Moved development dependencies out of the runtime install, removed the unused `nanovdb-editor` requirement, and made S3 development imports lazy (#338, #345, #346 - @swahtz, @matthewdcong).
+- Replaced `point-cloud-utils` with `trimesh` for mesh and point cloud I/O, unblocking conda-forge packaging and loading PLY files about 10x faster. Output files are unchanged. Added `fvdb_reality_capture.tools.load_mesh`. `point-cloud-utils` is now only in the `dev` extra, for the watertight step of `scripts/create_isaac_ready_files.py` (#379 - @swahtz).
 - Documented the functional Gaussian rendering API and fixed segmentation typing imports on Python 3.10 (#338, #343 - @swahtz, @matthewdcong).
 
 ---

@@ -14,6 +14,7 @@ from .scene_attribute import (
     PerImageRasterAttribute,
     scene_attribute,
 )
+from .sfm_metadata import _SIMILARITY_ATOL, _SIMILARITY_RTOL
 
 
 class DepthScale(str, Enum):
@@ -214,9 +215,7 @@ class DepthMapAttribute(PerImageRasterAttribute):
                 f"DepthMapAttribute(scale=METRIC) got a degenerate spatial transform with "
                 f"near-zero scale (singular values {svals}); this would collapse all depths to zero."
             )
-        # Allow a small relative tolerance because normalize_scene builds the transform
-        # in float64 from accumulated outer products.
-        if not np.allclose(svals, svals[0], rtol=1e-4, atol=1e-6):
+        if not np.allclose(svals, svals[0], rtol=_SIMILARITY_RTOL, atol=_SIMILARITY_ATOL):
             raise ValueError(
                 f"DepthMapAttribute(scale=METRIC) requires a similarity (uniform-scale) "
                 f"spatial transform; got singular values {svals}. A non-uniform 3x3 would "
