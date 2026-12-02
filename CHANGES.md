@@ -1,6 +1,12 @@
 fVDB-Reality-Capture Version History
 ====================================
 
+## Unreleased
+
+**API Changes:**
+
+- Changed `SfmDataset` images from HWC to contiguous CHW layout for both cached tensors and uncached NumPy arrays. Image height and width are now the last two dimensions (#383 - @matthewdcong).
+
 ## Version 0.6.0 - September 18, 2026
 
 *19 commits, 131 files changed, 3 contributors.*

@@ -96,6 +96,16 @@ class GaussianSplatDatasetTests(unittest.TestCase):
 
         self.assertAlmostEqual(float(camera_metadata.distortion_coeffs[0]), 0.1)
 
+    def test_decode_image_converts_to_rgb(self):
+        expected = torch.full((3, 8, 10), 64, dtype=torch.uint8)
+        for filename, channels in (("gray.jpg", 1), ("gray.png", 1), ("rgba.png", 4)):
+            with self.subTest(filename=filename):
+                path = self.root / filename
+                self.assertTrue(cv2.imwrite(str(path), np.full((8, 10, channels), 64, dtype=np.uint8)))
+                image = SfmDataset._decode_image(str(path))
+                torch.testing.assert_close(image, expected)
+                self.assertTrue(image.is_contiguous())
+
     def test_dataset_caches_images_and_masks_in_shared_memory(self):
         scene, _ = self._make_scene(with_mask=True)
 
@@ -107,7 +117,8 @@ class GaussianSplatDatasetTests(unittest.TestCase):
         self.assertIsInstance(first["mask"], torch.Tensor)
         self.assertTrue(first["image"].is_shared())
         self.assertTrue(first["mask"].is_shared())
-        self.assertEqual(tuple(first["image"].shape), (8, 10, 3))
+        self.assertEqual(tuple(first["image"].shape), (3, 8, 10))
+        self.assertTrue(first["image"].is_contiguous())
         self.assertEqual(tuple(first["mask"].shape), (8, 10))
         self.assertTrue(torch.all(first["image"] == 0))
         self.assertTrue(torch.all(first["mask"][:4]))
@@ -124,6 +135,8 @@ class GaussianSplatDatasetTests(unittest.TestCase):
 
         uncached = SfmDataset(scene)[0]
         self.assertIsInstance(uncached["image"], np.ndarray)
+        self.assertEqual(uncached["image"].shape, (3, 8, 10))
+        self.assertTrue(uncached["image"].flags.c_contiguous)
         self.assertTrue(np.all(uncached["image"] == 255))
         self.assertFalse(np.any(uncached["mask"]))
 
@@ -133,7 +146,8 @@ class GaussianSplatDatasetTests(unittest.TestCase):
 
         collated = _collate_cached_sfm_batch([datum])
 
-        self.assertEqual(tuple(collated["image"].shape), (1, 8, 10, 3))
+        self.assertEqual(tuple(collated["image"].shape), (1, 3, 8, 10))
+        self.assertTrue(collated["image"].is_contiguous())
         self.assertEqual(tuple(collated["mask"].shape), (1, 8, 10))
         self.assertEqual(collated["image"].data_ptr(), datum["image"].data_ptr())
         self.assertEqual(collated["mask"].data_ptr(), datum["mask"].data_ptr())
