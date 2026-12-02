@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1796138968717,
+  "lastUpdate": 1796211941569,
   "repoUrl": "https://github.com/openvdb/fvdb-reality-capture",
   "entries": {
     "fvdb-reality-capture Benchmark with pytest-benchmark": [
@@ -20346,6 +20346,133 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00019077305101326052",
             "extra": "mean: 12.415621101108934 msec\nrounds: 89"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Jonathan Swartz",
+            "username": "swahtz",
+            "email": "jonathan@jswartz.info"
+          },
+          "committer": {
+            "name": "Jonathan Swartz",
+            "username": "swahtz",
+            "email": "jonathan@jswartz.info"
+          },
+          "id": "6fb7a7e8c13f803d66f821a77a22437dedd6304a",
+          "message": "Bump version to 0.8.0.dev0 after release/v0.7 branch\n\nSigned-off-by: Jonathan Swartz <jonathan@jswartz.info>",
+          "timestamp": "2026-12-02T06:47:42Z",
+          "url": "https://github.com/openvdb/fvdb-reality-capture/commit/6fb7a7e8c13f803d66f821a77a22437dedd6304a"
+        },
+        "date": 1796211940386,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00000664]",
+            "value": 7647.65997618012,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000008591535885807772",
+            "extra": "mean: 130.75895151126784 usec\nrounds: 6682"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00000664]",
+            "value": 882.6297007915547,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003971526957205997",
+            "extra": "mean: 1.1329779624492424 msec\nrounds: 1012"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00000664]",
+            "value": 792.2553960197698,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00002305425083763175",
+            "extra": "mean: 1.2622192351404902 msec\nrounds: 757"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00000664]",
+            "value": 203.27172993236735,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005781858617773895",
+            "extra": "mean: 4.919523242768291 msec\nrounds: 1936"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00006640]",
+            "value": 339.3195215229641,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005023827059996026",
+            "extra": "mean: 2.9470747674985245 msec\nrounds: 6714"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00006640]",
+            "value": 144.9492719749702,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008006884485628414",
+            "extra": "mean: 6.898965316450018 msec\nrounds: 158"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00006640]",
+            "value": 101.60097137132487,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008968086498535351",
+            "extra": "mean: 9.842425584153743 msec\nrounds: 101"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00006640]",
+            "value": 28.500508465367812,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00389169369114801",
+            "extra": "mean: 35.08709331326993 msec\nrounds: 1944"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00016600]",
+            "value": 276.4797076915425,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006204491949358527",
+            "extra": "mean: 3.6169019721174642 msec\nrounds: 6671"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00016600]",
+            "value": 107.27236523447958,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009434302592365347",
+            "extra": "mean: 9.322065359649395 msec\nrounds: 114"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00016600]",
+            "value": 77.25823442797117,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009307712695145775",
+            "extra": "mean: 12.943604101285962 msec\nrounds: 79"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00016600]",
+            "value": 21.919486414508256,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005071220054315915",
+            "extra": "mean: 45.62150686788498 msec\nrounds: 1968"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00000664]",
+            "value": 743.4413649599668,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003232642128918556",
+            "extra": "mean: 1.3450959916036531 msec\nrounds: 834"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00006640]",
+            "value": 99.1917035464394,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00019421043782155058",
+            "extra": "mean: 10.081488312496033 msec\nrounds: 112"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00016600]",
+            "value": 77.41729513005295,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0002152693340464708",
+            "extra": "mean: 12.917010318173798 msec\nrounds: 88"
           }
         ]
       }
