@@ -5,11 +5,11 @@ fVDB-Reality-Capture Version History
 
 *33 commits, 120 files changed, 4 contributors.*
 
-This release tracks fVDB 0.7.0 and adds a composable, differentiable Gaussian splatting API. It fixes optimizer scaling and learning-rate scheduling for batched training, camera poses under similarity transforms, and chunked reconstruction, reduces reconstruction overhead, preserves precision in georeferenced COLMAP scenes, and improves wheel publishing and benchmark infrastructure.
+This release tracks fVDB 0.7.0. The differentiable Gaussian rendering stages (projection, spherical harmonics, tile intersection, and rasterization) move from fVDB-core into `fvdb_reality_capture.functional`, built on the low-level kernels fVDB-core now exposes in `fvdb.functional`, and `GaussianSplat3d` composes these stages instead of calling fVDB-core's private bindings. The release also fixes optimizer scaling and learning-rate scheduling for batched training, camera poses under similarity transforms, and chunked reconstruction, reduces reconstruction overhead, preserves precision in georeferenced COLMAP scenes, and improves wheel publishing and benchmark infrastructure.
 
 **Highlights:**
 
-- Added differentiable Gaussian rendering stages in `fvdb_reality_capture.functional`, backed by the public fVDB-core kernels.
+- Moved the differentiable Gaussian rendering stages from fVDB-core into `fvdb_reality_capture.functional`, built on the public kernels in `fvdb.functional`.
 - Corrected the means learning-rate schedule and Adam momentum scaling for batched reconstruction.
 - Kept perspective camera poses rigid under similarity transforms, which lets 3DGUT reconstructions converge.
 - Reduced Gaussian reconstruction overhead with contiguous CHW dataset images and fVDB-core's fused L1/SSIM loss. `SfmDataset` images are now CHW, a breaking change.
@@ -23,7 +23,7 @@ This release tracks fVDB 0.7.0 and adds a composable, differentiable Gaussian sp
 
 ### Gaussian Splatting API & Rendering
 
-- Added composable projection, spherical harmonics, tile intersection, rasterization, and contributor queries in `fvdb_reality_capture.functional`. `GaussianSplat3d` uses the same stages, and `GaussianRenderMode` selects features, depth, or both. `CameraModel` and `RollingShutterType` are re-exported from fVDB-core (#338 - @swahtz).
+- Moved the Gaussian rendering pipeline from fVDB-core into `fvdb_reality_capture.functional` as composable projection, spherical harmonics, tile intersection, rasterization, and contributor-query stages, built on the kernels fVDB-core now publishes in `fvdb.functional`. `GaussianSplat3d` composes the same stages and no longer uses fVDB-core's private C++ bindings. `GaussianRenderMode` selects features, depth, or both. `CameraModel` and `RollingShutterType` are re-exported from fVDB-core (#338 - @swahtz).
 - Retained the pixel `JaggedTensor` on the sparse rasterizer's autograd context for backward (#344 - @swahtz).
 
 ---
