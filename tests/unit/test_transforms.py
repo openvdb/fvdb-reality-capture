@@ -8,6 +8,7 @@ import unittest
 
 import cv2
 import numpy as np
+import torch
 
 from fvdb_reality_capture.sfm_scene import (
     SfmCache,
@@ -399,9 +400,9 @@ class CropScenePrecisionTest(unittest.TestCase):
 
     def test_crop_scene_bbox_keeps_float64_precision(self):
         # The y range [-4780000.2, -4779999.8] collapses to [-4780000.0, -4780000.0] in float32, which would drop
-        # the point at y = -4780000.0 that lies strictly inside the float64 box.
+        # the point at y = -4780000.1 that lies inside the float64 box.
         bbox = [1099999.0, -4780000.2, 4049999.0, 1100001.0, -4779999.8, 4050001.0]
-        inside_point = self.ecef_base
+        inside_point = self.ecef_base + np.array([0.0, -0.1, 0.0])
         outside_point = self.ecef_base + np.array([0.0, -0.3, 0.0])
 
         cropped = CropScene(bbox)(self.make_scene_without_images(np.stack([inside_point, outside_point])))
@@ -433,6 +434,68 @@ class CropScenePrecisionTest(unittest.TestCase):
         shrunk = CropSceneToPoints(margin=-0.1)(self.make_scene_without_images(points))
         np.testing.assert_allclose(shrunk.scene_bbox, [0.05, 0.05, 0.05, 0.95, 0.95, 0.95])
         np.testing.assert_array_equal(shrunk.points, points[2:3])
+
+    def test_crop_scene_copies_bbox(self):
+        # Mutating the caller's array after construction must not change the transform's bounding box
+        bbox = np.array([-1.0, -1.0, -1.0, 1.0, 1.0, 1.0])
+        transform = CropScene(bbox)
+        bbox[3] = 100.0
+
+        points = np.array([[0.0, 0.0, 0.0], [50.0, 0.0, 0.0]])
+        cropped = transform(self.make_scene_without_images(points))
+        np.testing.assert_array_equal(cropped.scene_bbox, [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0])
+        np.testing.assert_array_equal(cropped.points, points[:1])
+
+    def test_crop_scene_state_dict_does_not_alias_bbox(self):
+        transform = CropScene([-1.0, -1.0, -1.0, 1.0, 1.0, 1.0])
+        transform.state_dict()["bbox"][3] = 100.0
+        np.testing.assert_array_equal(transform.state_dict()["bbox"], [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0])
+
+    def test_crop_scene_rejects_invalid_bbox(self):
+        invalid_bboxes = [
+            [1.0, 0.0, 0.0, -1.0, 1.0, 1.0],  # min > max
+            [0.0, 0.0, 0.0, float("nan"), 1.0, 1.0],
+            [0.0, 0.0, 0.0, float("inf"), 1.0, 1.0],
+            5.0,  # a scalar would otherwise broadcast to a single-point box
+            [0.0, 0.0, 0.0],
+            torch.zeros(3, dtype=torch.float64),
+        ]
+        for bbox in invalid_bboxes:
+            with self.assertRaises(ValueError, msg=f"bbox={bbox}"):
+                CropScene(bbox)
+
+    def test_crop_scene_to_points_rejects_invalid_margin(self):
+        for margin in (-1.0, -2.0, float("nan"), float("inf"), True, "0.1", None):
+            with self.assertRaises(ValueError, msg=f"margin={margin!r}"):
+                CropSceneToPoints(margin=margin)  # type: ignore[arg-type]
+
+    def test_crop_scene_accepts_cuda_and_requires_grad_tensors(self):
+        expected = [-1.0, -1.0, -1.0, 1.0, 1.0, 1.0]
+        bboxes = [torch.tensor(expected, requires_grad=True)]
+        if torch.cuda.is_available():
+            bboxes.append(torch.tensor(expected, device="cuda"))
+        for bbox in bboxes:
+            np.testing.assert_array_equal(CropScene(bbox).state_dict()["bbox"], expected)
+
+    def test_crop_scene_to_points_rejects_degenerate_scene(self):
+        single_location = np.repeat(self.ecef_base[np.newaxis, :], 3, axis=0)
+        for points in (single_location, np.zeros((0, 3))):
+            with self.assertRaises(ValueError, msg=f"{len(points)} points"):
+                CropSceneToPoints(margin=0.1)(self.make_scene_without_images(points))
+
+    def test_crop_scene_to_points_loads_v1_margin(self):
+        # Version 1.0.0 padded each side by 2 * margin * size, which a 2.0.0 margin 4x larger reproduces
+        state_dict = CropSceneToPoints(margin=0.1).state_dict()
+        state_dict["version"] = "1.0.0"
+        state_dict["margin"] = 0.025
+        loaded = CropSceneToPoints.from_state_dict(state_dict)
+        self.assertEqual(loaded.state_dict()["margin"], 0.1)
+        self.assertEqual(loaded.state_dict()["version"], "2.0.0")
+
+        # A 1.0.0 margin <= -0.25 inverted the box, so it cannot be loaded
+        state_dict["margin"] = -0.25
+        with self.assertRaises(ValueError):
+            CropSceneToPoints.from_state_dict(state_dict)
 
 
 if __name__ == "__main__":

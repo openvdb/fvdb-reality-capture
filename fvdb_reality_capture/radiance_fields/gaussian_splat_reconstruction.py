@@ -1033,7 +1033,7 @@ class GaussianSplatReconstruction:
         training_camera_models = torch.from_numpy(self._training_dataset.camera_models.astype(np.int32))
         training_distortion_coeffs = torch.from_numpy(self._training_dataset.distortion_coeffs.astype(np.float32))
         # Keep the normalization transform in float64: for georeferenced (e.g. ECEF -> ENU) scenes its translation
-        # is ~6.4e6 m, where float32 spacing is 0.25-0.5 m.
+        # is up to ~6.4e6 m, where float32 spacing reaches 0.5 m.
         normalization_transform = torch.from_numpy(self.training_dataset.sfm_scene.transformation_matrix).to(
             torch.float64
         )

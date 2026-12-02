@@ -14,6 +14,7 @@ import torch
 import fvdb_reality_capture as frc
 from fvdb_reality_capture import radiance_fields
 from fvdb_reality_capture.radiance_fields.gaussian_splat_dataset import SfmDataset
+from fvdb_reality_capture.radiance_fields.gaussian_splat_reconstruction import _INIT_KNN_K, _INIT_MIN_POINTS
 
 
 class MockWriter(radiance_fields.GaussianSplatReconstructionBaseWriter):
@@ -513,22 +514,24 @@ class GaussianSplatReconstructionTests(unittest.TestCase):
             training_dataset,  # type: ignore
         )
 
-    def test_init_model_fewer_than_four_points_get_finite_scales(self):
+    def test_init_model_fewer_than_knn_k_points_get_finite_scales(self):
         if not torch.cuda.is_available():
             self.skipTest("GaussianSplat3d initialization test requires CUDA")
 
-        # With fewer than 4 points a k=4 kNN query returns inf for the missing neighbors, which would give inf scales
-        for num_points in (2, 3):
+        # With fewer than _INIT_KNN_K points the kNN query returns inf for the missing neighbors,
+        # which would give inf scales
+        for num_points in range(_INIT_MIN_POINTS, _INIT_KNN_K):
             points = np.arange(num_points * 3, dtype=np.float64).reshape(num_points, 3)
             model = self._init_model_from_points(points)
             self.assertTrue(torch.isfinite(model.log_scales).all(), f"non-finite log-scales for {num_points} points")
 
-    def test_init_model_rejects_single_point(self):
+    def test_init_model_rejects_too_few_points(self):
         with self.assertRaises(ValueError):
-            self._init_model_from_points(np.zeros((1, 3), dtype=np.float64))
+            self._init_model_from_points(np.zeros((_INIT_MIN_POINTS - 1, 3), dtype=np.float64))
 
     def test_reconstruction_metadata_keeps_float64_normalization_transform(self):
-        # A georeference-sized translation: float32 spacing at 6.4e6 is 0.5 m, so the .123 m part would be lost
+        # A georeference-sized translation: float32 spacing at these magnitudes is 0.125-0.5 m, so the .123 m parts
+        # are not representable
         translation = np.eye(4)
         translation[:3, 3] = [1100000.123, -4780000.123, 4050000.123]
         scene = self.sfm_scene.apply_transformation_matrix(translation)

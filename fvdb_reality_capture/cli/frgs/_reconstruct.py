@@ -173,10 +173,9 @@ class Reconstruct(BaseCommand):
         """
         Compute a list of crop bounding boxes for each chunk.
 
-        Each bounding box is a tuple of the form (xmin, ymin, zmin, xmax, ymax, zmax). Every face is padded outward by
-        a small margin because :class:`~fvdb_reality_capture.transforms.CropScene` only keeps points strictly inside
-        the box, so without it points on the scene's outer faces (and on chunk boundaries when
-        ``chunk_overlap_pct`` is 0) would end up in no chunk.
+        Each bounding box is a tuple of the form (xmin, ymin, zmin, xmax, ymax, zmax). The upper bound of the last
+        chunk along each axis, ``min + n * chunk_size``, can round below the scene's max, which would drop the
+        extreme points, so every face is padded outward by a small margin (symmetrically, for simplicity).
 
         Args:
             sfm_scene (SfmScene): The SfM scene to compute the bounding boxes for.
