@@ -19,17 +19,35 @@ project = "ƒVDB Reality Capture"
 copyright = "Contributors to the OpenVDB Project"
 author = "Contributors to the OpenVDB Project"
 
-# Stable fvdb-core version shown in installation examples.
-# Updated automatically by fvdb-core's devtools/update-doc-versions.sh during release.
+# -- Stable release metadata ---------------------------------------------------
+# The fvdb-core release that the installation examples target, and the PyTorch,
+# CUDA and Python versions its wheels were built for. Same layout as fvdb-core's
+# docs/conf.py, so fvdb-core's devtools/update-doc-versions.sh maintains it:
+# start-release.sh snapshots it on the release branch from fvdb-core's
+# .github/versions.json, and finish-release.sh checks it before tagging.
 fvdb_core_stable_version = "0.7.0"
+fvdb_core_stable_torch_version = "2.14.1"
+fvdb_core_stable_cuda_versions = ["13.0", "13.2"]
+fvdb_core_stable_python_range = "3.10 - 3.15"
 
 version = fvdb_core_stable_version
 release = fvdb_core_stable_version
 
-rst_prolog = f"""\
-.. |fvdb_core_version_pt214_cu132| replace:: {fvdb_core_stable_version}+pt214.cu132
-.. |fvdb_core_version_pt214_cu130| replace:: {fvdb_core_stable_version}+pt214.cu130
-"""
+_stable_torch_short = "".join(fvdb_core_stable_torch_version.split(".")[:2])
+
+_subs = [
+    f".. |fvdb_core_stable_version| replace:: {fvdb_core_stable_version}",
+    f".. |stable_torch_full_version| replace:: {fvdb_core_stable_torch_version}",
+    f".. |stable_python_range| replace:: {fvdb_core_stable_python_range}",
+    f".. |stable_cuda_versions| replace:: {', '.join(fvdb_core_stable_cuda_versions)}",
+]
+for _cv in fvdb_core_stable_cuda_versions:
+    _tag = f"cu{_cv.replace('.', '')}"
+    _subs.append(f".. |stable_{_tag}_ver| replace:: {_cv}")
+    _subs.append(
+        f".. |fvdb_core_stable_version_{_tag}| replace:: {fvdb_core_stable_version}+pt{_stable_torch_short}.{_tag}"
+    )
+rst_prolog = "\n".join(_subs) + "\n"
 
 
 # -- General configuration ---------------------------------------------------
