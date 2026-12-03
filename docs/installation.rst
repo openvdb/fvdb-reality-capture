@@ -9,11 +9,19 @@ Software Requirements
 
 fVDB is currently supported on the matrix of dependencies in the following table.
 
-+------------------+-----------------+-----------------+----------------+------------------------------------------+
-| Operating System | PyTorch Version | Python Version  | CUDA Version   | Vulkan Version (only for visualization)  |
-+------------------+-----------------+-----------------+----------------+------------------------------------------+
-| Linux Only       | 2.14.1          | 3.10 - 3.15     | 13.0, 13.2     | 1.3.275.0                                |
-+------------------+-----------------+-----------------+----------------+------------------------------------------+
+.. list-table::
+   :header-rows: 1
+
+   * - Operating System
+     - PyTorch Version
+     - Python Version
+     - CUDA Version
+     - Vulkan Version (only for visualization)
+   * - Linux Only
+     - |stable_torch_full_version|
+     - |stable_python_range|
+     - |stable_cuda_versions|
+     - 1.3.275.0
 
 Driver and Hardware Requirements
 -----------------------------------
@@ -33,19 +41,19 @@ To get started, run the appropriate pip install command for your Pytorch/CUDA ve
 the correct version of ``fvdb-core`` if it is not already installed.
 
 
-PyTorch 2.14.1 + CUDA 13.2
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+PyTorch |stable_torch_full_version| + CUDA |stable_cu132_ver|
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. parsed-literal::
 
-    pip install fvdb-reality-capture fvdb-core==\ |fvdb_core_version_pt214_cu132| --extra-index-url="https://d36m13axqqhiit.cloudfront.net/simple" torch==2.14.1 --extra-index-url https://download.pytorch.org/whl/cu132
+    pip install fvdb-reality-capture fvdb-core==\ |fvdb_core_stable_version_cu132| --extra-index-url="https://d36m13axqqhiit.cloudfront.net/simple" torch==\ |stable_torch_full_version| --extra-index-url https://download.pytorch.org/whl/cu132
 
-PyTorch 2.14.1 + CUDA 13.0
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+PyTorch |stable_torch_full_version| + CUDA |stable_cu130_ver|
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. parsed-literal::
 
-    pip install fvdb-reality-capture fvdb-core==\ |fvdb_core_version_pt214_cu130| --extra-index-url="https://d36m13axqqhiit.cloudfront.net/simple" torch==2.14.1 --extra-index-url https://download.pytorch.org/whl/cu130
+    pip install fvdb-reality-capture fvdb-core==\ |fvdb_core_stable_version_cu130| --extra-index-url="https://d36m13axqqhiit.cloudfront.net/simple" torch==\ |stable_torch_full_version| --extra-index-url https://download.pytorch.org/whl/cu130
 
 
 
