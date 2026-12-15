@@ -50,6 +50,13 @@ BENCH_ENV_RELPATH = "tests/benchmarks/comparative/docker/benchmark_environment.y
 # Pins that affect the compiled ABI or the interpreter the wheel is built for.
 PINNED_KEYS = ("pytorch-gpu", "cuda-version", "python")
 
+# Pins copied only when fvdb-core has them. libblas selects which pytorch build
+# the solver can install: conda-forge's PyTorch 2.15 mkl builds need
+# libblas=*=*mkl, because the old blas metapackage has no build for the mkl they
+# require (fvdb-core #901). fvdb-core commits before that have no libblas line,
+# so the benchmark env's own line is kept when benchmarking them.
+OPTIONAL_KEYS = ("libblas",)
+
 TIMEOUT_SECONDS = 30
 
 
@@ -58,15 +65,15 @@ def _pin_pattern(key: str) -> re.Pattern[str]:
 
 
 def read_pins(text: str, source: str) -> dict[str, str]:
-    """Return the pinned value for each key, failing if any is unreadable."""
+    """Return the pinned value for each key, failing if a required one is unreadable."""
     pins: dict[str, str] = {}
     missing: list[str] = []
-    for key in PINNED_KEYS:
+    for key in PINNED_KEYS + OPTIONAL_KEYS:
         match = _pin_pattern(key).search(text)
-        if match is None:
-            missing.append(key)
-        else:
+        if match is not None:
             pins[key] = match.group("value")
+        elif key in PINNED_KEYS:
+            missing.append(key)
     if missing:
         raise SystemExit(
             f"error: could not read {', '.join(missing)} from {source}.\n"
@@ -133,8 +140,9 @@ def main() -> int:
     after = apply_pins(before, core_pins)
 
     print(f"source: {origin}")
-    for key in PINNED_KEYS:
-        arrow = "" if bench_pins[key] == core_pins[key] else f"  (was {bench_pins[key]})"
+    for key in core_pins:
+        was = bench_pins.get(key)
+        arrow = "" if was == core_pins[key] else f"  (was {was})"
         print(f"  {key:<14} {core_pins[key]}{arrow}")
 
     if before == after:
