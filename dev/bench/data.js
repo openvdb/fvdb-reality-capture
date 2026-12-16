@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797347635381,
+  "lastUpdate": 1797421368867,
   "repoUrl": "https://github.com/openvdb/fvdb-reality-capture",
   "entries": {
     "fvdb-reality-capture Benchmark with pytest-benchmark": [
@@ -20600,6 +20600,133 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00018010190182397544",
             "extra": "mean: 12.552410227274631 msec\nrounds: 88"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mark Harris",
+            "username": "harrism",
+            "email": "mharris@nvidia.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "46673dfe34270e224e62311f3a9c52842789cd57",
+          "message": "Pin libblas instead of blas in the benchmark env for PyTorch 2.15 (#392)\n\n## Summary\n\nThe nightly benchmarks have failed every night since 2026-12-03 (e.g.\nruns\n[47093111200](https://github.com/openvdb/fvdb-reality-capture/actions/runs/47093111200),\n[49272184215](https://github.com/openvdb/fvdb-reality-capture/actions/runs/49272184215)).\nBoth the comparative and unit benchmark jobs fail in `setup-micromamba`\nwith `Could not solve for environment specs`, and the publish job then\nfails because there are no results.\n\nopenvdb/fvdb-core#901 moved fvdb-core to PyTorch 2.15, so the nightly's\ngenerated benchmark env now asks for `pytorch-gpu=2.15.0=cuda134*`.\nconda-forge's PyTorch 2.15 mkl builds need `mkl>=2026.2.1`, and the\n`blas` metapackage has no build for it, so the env's `blas=*=mkl` pin\nconflicts with every PyTorch 2.15 build. fvdb-core fixed the same\nconflict in its own envs by pinning `libblas=*=*mkl`, which still\nselects MKL BLAS.\n\n## Changes\n\n- `benchmark_environment.yml`: `blas=*=mkl` -> `libblas=*=*mkl`.\n- `scripts/generate_benchmark_env.py`: also copies the `libblas` pin\nfrom fvdb-core's `env/build_environment.yml`, so the next change there\nfollows automatically. It's optional: fvdb-core commits from before #901\nhave no `libblas` line, and benchmarking one of them keeps the env's own\npin, which also solves with PyTorch 2.14.1.\n\n## Test plan\n\n- [x] Solver dry-run of the env's conda dependencies (`mamba env create\n--dry-run`, `CONDA_OVERRIDE_CUDA=13.4`): fails with the old pin, the\nsame way as CI. With `libblas=*=*mkl` it solves to `pytorch-gpu 2.15.0\ncuda134_mkl`, `mkl 2026.2.1`, `torchvision 0.29.2`.\n- [x] `libblas=*=*mkl` with `pytorch-gpu=2.14.1=cuda134*` also solves.\n- [x] `scripts/generate_benchmark_env.py --check --ref main`: up to\ndate. `--ref 1415516` (before #901): syncs only `pytorch-gpu`, keeps\n`libblas`. A mismatched `libblas` line is reported by `--check`.\n- [x] `ruff check` / `ruff format --check` (0.15.7).\n- [ ] Dispatch `fvdb-reality-capture Nightly Benchmarks` on this branch\nand confirm the env installs and both benchmark jobs pass. The env's\n`pip:` section can't be checked until the conda part solves.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nSigned-off-by: Mark Harris <mharris@nvidia.com>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T07:18:25Z",
+          "url": "https://github.com/openvdb/fvdb-reality-capture/commit/46673dfe34270e224e62311f3a9c52842789cd57"
+        },
+        "date": 1797421367471,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00000664]",
+            "value": 7411.1317988945475,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001008971404882185",
+            "extra": "mean: 134.932157076084 usec\nrounds: 6169"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00000664]",
+            "value": 896.2509752776424,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00004074248584232156",
+            "extra": "mean: 1.1157588974340786 msec\nrounds: 1014"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00000664]",
+            "value": 810.3233825851645,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000019557302749027412",
+            "extra": "mean: 1.234075211811996 msec\nrounds: 779"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00000664]",
+            "value": 203.07235173560034,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005706907292364661",
+            "extra": "mean: 4.924353273369274 msec\nrounds: 1979"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00006640]",
+            "value": 340.6311213242914,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000515992153334911",
+            "extra": "mean: 2.9357270589728905 msec\nrounds: 6325"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00006640]",
+            "value": 147.38887806467753,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000718832926268714",
+            "extra": "mean: 6.784772454548285 msec\nrounds: 165"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00006640]",
+            "value": 102.91701811218117,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006018342248936145",
+            "extra": "mean: 9.71656600961742 msec\nrounds: 104"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00006640]",
+            "value": 28.68050075884217,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004104438166586502",
+            "extra": "mean: 34.866894703423235 msec\nrounds: 1723"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00016600]",
+            "value": 277.2375470644972,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006526365420749701",
+            "extra": "mean: 3.607015033094913 msec\nrounds: 6013"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00016600]",
+            "value": 110.29778231110123,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001350504022200459",
+            "extra": "mean: 9.066365425004127 msec\nrounds: 120"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00016600]",
+            "value": 78.95671798002735,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00009281609695699221",
+            "extra": "mean: 12.665166759501794 msec\nrounds: 79"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00016600]",
+            "value": 22.175324159715142,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005185069035416233",
+            "extra": "mean: 45.09516942334726 msec\nrounds: 1833"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00000664]",
+            "value": 764.8407700630192,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003213189028347738",
+            "extra": "mean: 1.307461682406921 msec\nrounds: 847"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00006640]",
+            "value": 100.63008109330845,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00017423388577330844",
+            "extra": "mean: 9.937386407079986 msec\nrounds: 113"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00016600]",
+            "value": 78.62413238456477,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000227572758996491",
+            "extra": "mean: 12.718741303354804 msec\nrounds: 89"
           }
         ]
       }
