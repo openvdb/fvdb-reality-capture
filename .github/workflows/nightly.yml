@@ -743,3 +743,38 @@ jobs:
     with:
       label: ${{ needs.start-comparative-gpu-runner.outputs.label }}
       ec2-instance-id: ${{ needs.start-comparative-gpu-runner.outputs.ec2-instance-id }}
+
+  ##############################################################################
+  # REPORT FAILURES IN AN ISSUE
+  ##############################################################################
+  # GitHub emails a scheduled run's failure only to whoever last edited the cron
+  # line above. This opens, updates or closes an issue instead; see
+  # scheduled-run-status.yml. It needs every other job so that it runs last and
+  # sees every result.
+  status:
+    permissions:
+      actions: read # find the last passing run and the commits it recorded
+      contents: read # compare commits
+      issues: write # open, comment on and close the alert issue
+    if: ${{ !cancelled() && github.repository == 'openvdb/fvdb-reality-capture' }}
+    name: Report run status
+    needs:
+      - versions
+      - get-fvdb-core-commit-hash
+      - start-build-runner
+      - fvdb-reality-capture-build
+      - fvdb-build-stop-runner
+      - start-benchmarks-gpu-runner
+      - fvdb-reality-capture-unit-benchmarks
+      - publish-unit-benchmark-results
+      - fvdb-benchmarks-stop-gpu-runner
+      - start-comparative-gpu-runner
+      - fvdb-reality-capture-comparative-benchmarks
+      - publish-comparative-benchmark-results
+      - fvdb-comparative-stop-gpu-runner
+    uses: ./.github/workflows/scheduled-run-status.yml
+    with:
+      failed: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+      skipped: ${{ needs.get-fvdb-core-commit-hash.outputs.should_skip == 'true' }}
+      upstream-repo: openvdb/fvdb-core
+      upstream-sha: ${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}

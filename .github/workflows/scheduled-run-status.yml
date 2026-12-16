@@ -1,0 +1,262 @@
+# Copyright Contributors to the OpenVDB Project
+# SPDX-License-Identifier: Apache-2.0
+#
+# Report the outcome of a scheduled workflow run in a GitHub issue.
+#
+# GitHub emails a scheduled run's failure only to whoever last edited the
+# workflow's cron line, so without this a failing nightly can go unnoticed for
+# days. A scheduled workflow calls this as its last job, needing every other
+# job, with `if: ${{ !cancelled() }}`:
+#
+#   status:
+#     needs: [every, other, job]
+#     if: ${{ !cancelled() }}
+#     permissions:
+#       actions: read
+#       contents: read
+#       issues: write
+#     uses: ./.github/workflows/scheduled-run-status.yml
+#     with:
+#       failed: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+#
+# - First failure: opens an issue labelled scheduled-run-alert, titled after the
+#   workflow. It links the failed jobs, @mentions the users listed (space
+#   separated, without @) in the SCHEDULED_RUN_ALERT_USERS repository variable,
+#   and lists the commits since the last passing scheduled run with their
+#   authors @mentioned: in this repository, and in upstream-repo when the
+#   workflow also tests another repository's commit. When neither changed, it
+#   says the cause is likely outside the code.
+# - Later failures while the issue is open: a comment with the run's links only.
+# - A pass: closes the issue and records the tested commits, which the next
+#   failure compares against.
+#
+# Manual (workflow_dispatch) runs, and runs the caller marks as skipped because
+# they tested nothing, report nothing.
+#
+# This file is meant to be copied unchanged into each fVDB repository that has
+# scheduled workflows.
+name: Scheduled Run Status
+
+on:
+  workflow_call:
+    inputs:
+      failed:
+        description: Whether any job in the calling run failed or was cancelled.
+        type: boolean
+        required: true
+      skipped:
+        description: >-
+          The run deliberately tested nothing (for example, no new commits since
+          the last run). Nothing is reported, and an open alert stays open.
+        type: boolean
+        required: false
+        default: false
+      upstream-repo:
+        description: Another repository whose commit the run tested, as owner/name.
+        type: string
+        required: false
+        default: ""
+      upstream-sha:
+        description: The upstream-repo commit the run tested.
+        type: string
+        required: false
+        default: ""
+
+permissions: {}
+
+jobs:
+  report:
+    name: Report run status
+    if: ${{ github.event_name == 'schedule' && !inputs.skipped }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read # find the last passing run and the commits it recorded
+      contents: read # compare commits
+      issues: write # open, comment on and close the alert issue
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      WORKFLOW: ${{ github.workflow }}
+      RUN_ID: ${{ github.run_id }}
+      RUN_ATTEMPT: ${{ github.run_attempt }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      BRANCH: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+      UPSTREAM_REPO: ${{ inputs.upstream-repo }}
+      UPSTREAM_SHA: ${{ inputs.upstream-sha }}
+      ALERT_USERS: ${{ vars.SCHEDULED_RUN_ALERT_USERS }}
+      LABEL: scheduled-run-alert
+      STATE_ARTIFACT: scheduled-run-status
+    steps:
+      - name: Record the tested commits
+        if: ${{ !inputs.failed }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/${STATE_ARTIFACT}"
+          jq -n --arg sha "$SHA" --arg upstream_repo "$UPSTREAM_REPO" --arg upstream_sha "$UPSTREAM_SHA" \
+            '{sha: $sha, upstream_repo: $upstream_repo, upstream_sha: $upstream_sha}' \
+            > "${RUNNER_TEMP}/${STATE_ARTIFACT}/commits.json"
+          cat "${RUNNER_TEMP}/${STATE_ARTIFACT}/commits.json"
+
+      - name: Upload the tested commits
+        if: ${{ !inputs.failed }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scheduled-run-status
+          path: ${{ runner.temp }}/scheduled-run-status/commits.json
+          retention-days: 90
+
+      - name: Close the alert issue
+        if: ${{ !inputs.failed }}
+        run: |
+          set -euo pipefail
+          title="Scheduled run failing: ${WORKFLOW}"
+          existing=$(gh issue list -R "$REPO" --label "$LABEL" --state open --limit 100 --json number,title \
+            | jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')
+          if [ -n "$existing" ]; then
+            gh issue close "$existing" -R "$REPO" --reason completed --comment "Passed again: ${RUN_URL}"
+          fi
+
+      - name: Open or update the alert issue
+        if: ${{ inputs.failed }}
+        run: |
+          set -euo pipefail
+          title="Scheduled run failing: ${WORKFLOW}"
+          short_sha() { printf '%s' "${1:0:8}"; }
+
+          failed_jobs=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" --paginate \
+            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
+                  | "- [\(.name)](\(.html_url)) (\(.conclusion))"')
+          [ -n "$failed_jobs" ] || failed_jobs="- (no failed jobs found; see the run)"
+
+          tested="\`$(short_sha "$SHA")\`"
+          if [ -n "$UPSTREAM_REPO" ] && [ -n "$UPSTREAM_SHA" ]; then
+            tested="${tested} with ${UPSTREAM_REPO} \`$(short_sha "$UPSTREAM_SHA")\`"
+          fi
+
+          existing=$(gh issue list -R "$REPO" --label "$LABEL" --state open --limit 100 --json number,title \
+            | jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')
+          if [ -n "$existing" ]; then
+            printf 'Failed again: %s (tested %s)\n\nFailed jobs:\n%s\n' "$RUN_URL" "$tested" "$failed_jobs" \
+              | gh issue comment "$existing" -R "$REPO" --body-file -
+            exit 0
+          fi
+
+          # The last passing scheduled run that recorded its commits. Runs that
+          # passed without recording them (skipped, or before this workflow
+          # existed) are passed over; if none recorded them, fall back to the
+          # newest passing run's own commit, with no upstream commit. 100 runs
+          # reach back past the recorded commits' 90-day retention for a daily
+          # schedule.
+          workflow_id=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}" --jq .workflow_id)
+          passing=$(gh api "repos/${REPO}/actions/workflows/${workflow_id}/runs?event=schedule&status=success&branch=${BRANCH}&per_page=100" \
+            --jq '.workflow_runs[] | "\(.id) \(.head_sha) \(.html_url)"')
+          good_sha="" good_upstream_sha="" good_url=""
+          state_dir="${RUNNER_TEMP}/last-passing-state"
+          while read -r run_id head_sha html_url; do
+            [ -n "$run_id" ] || continue
+            [ -n "$good_url" ] || { good_sha="$head_sha"; good_url="$html_url"; }
+            has_state=$(gh api "repos/${REPO}/actions/runs/${run_id}/artifacts?name=${STATE_ARTIFACT}" \
+              --jq '[.artifacts[] | select(.expired | not)] | length')
+            if [ "${has_state:-0}" -gt 0 ] && gh run download "$run_id" -R "$REPO" -n "$STATE_ARTIFACT" -D "$state_dir" >/dev/null 2>&1; then
+              good_sha=$(jq -r '.sha' "${state_dir}/commits.json")
+              if [ "$(jq -r '.upstream_repo' "${state_dir}/commits.json")" = "$UPSTREAM_REPO" ]; then
+                good_upstream_sha=$(jq -r '.upstream_sha' "${state_dir}/commits.json")
+              fi
+              good_url="$html_url"
+              break
+            fi
+          done <<< "$passing"
+
+          # Markdown list of the commits in a compare response (file $1) of
+          # repo $2, each with its author @mentioned. Fields are split on the
+          # ASCII unit separator, which, unlike a tab, read does not merge when
+          # a field is empty. Headlines and unlinked author names are defused
+          # so they mention nobody, and an upstream headline's #N ($3 = 1) is
+          # qualified so it links to the upstream PR, not this repository's.
+          commit_list() {
+            local compare="$1" repo="$2" qualify="$3"
+            jq -r '.commits[] | [.sha, (.author.login // ""), (.commit.author.name // ""), (.commit.message | split("\n")[0])] | join("\u001f")' "$compare" \
+              | while IFS=$'\x1f' read -r sha login name headline; do
+                  if [ "$qualify" = 1 ]; then
+                    headline=$(printf '%s' "$headline" | sed -E "s~(^|[^[:alnum:]_/])#([0-9]+)~\1${repo}#\2~g")
+                  fi
+                  headline=$(printf '%s' "$headline" | sed 's/@/\&#64;/g')
+                  if [ -n "$login" ] && [[ "$login" != *"[bot]" ]]; then
+                    who="@${login}"
+                  else
+                    who=$(printf '%s' "${login:-$name}" | sed 's/@/\&#64;/g')
+                  fi
+                  printf -- '- [`%s`](https://github.com/%s/commit/%s) %s (%s)\n' "${sha:0:8}" "$repo" "$sha" "$headline" "$who"
+                done
+          }
+
+          changes=""
+          any_changes=0
+          unknown=0
+          section() {
+            local repo="$1" from="$2" to="$3" qualify="$4" range compare list status behind total shown
+            if [ -z "$from" ]; then
+              changes+=$'\n'"**${repo}**: tested \`$(short_sha "$to")\`; the last passing run's commit is unknown."$'\n'
+              unknown=1
+              return
+            fi
+            if [ "$from" = "$to" ]; then
+              changes+=$'\n'"**${repo}**: unchanged at \`$(short_sha "$to")\`."$'\n'
+              return
+            fi
+            range="[\`$(short_sha "$from")\`...\`$(short_sha "$to")\`](https://github.com/${repo}/compare/${from}...${to})"
+            compare="${RUNNER_TEMP}/compare.json"
+            if ! gh api "repos/${repo}/compare/${from}...${to}" > "$compare"; then
+              changes+=$'\n'"**${repo}**: could not compare ${range}."$'\n'
+              unknown=1
+              return
+            fi
+            # A different commit is a code change even when no commits are
+            # ahead of the last passing one (a rollback).
+            any_changes=1
+            status=$(jq -r '.status' "$compare")
+            behind=$(jq -r '.behind_by' "$compare")
+            total=$(jq -r '.total_commits' "$compare")
+            shown=$(jq -r '.commits | length' "$compare")
+            list=$(commit_list "$compare" "$repo" "$qualify")
+            changes+=$'\n'"**${repo}** ${range}:"$'\n'
+            if [ "$status" = behind ] || [ "$status" = diverged ]; then
+              changes+="Moved back: ${behind} commit(s) in the last passing run are no longer included."$'\n'
+            fi
+            [ -z "$list" ] || changes+="${list}"$'\n'
+            if [ "$shown" -lt "$total" ]; then
+              changes+="(${shown} of ${total} commits shown; see the comparison for the rest.)"$'\n'
+            fi
+          }
+
+          if [ -z "$good_url" ]; then
+            changes=$'\n'"No earlier passing scheduled run was found, so there is nothing to compare against."$'\n'
+            unknown=1
+          else
+            section "$REPO" "$good_sha" "$SHA" 0
+            if [ -n "$UPSTREAM_REPO" ] && [ -n "$UPSTREAM_SHA" ]; then
+              section "$UPSTREAM_REPO" "$good_upstream_sha" "$UPSTREAM_SHA" 1
+            fi
+          fi
+          if [ "$any_changes" = 0 ] && [ "$unknown" = 0 ]; then
+            changes+=$'\n'"No code changed since the last passing run, so the cause is likely outside it: a dependency release, a package index, or the runner environment."$'\n'
+          fi
+
+          mentions=""
+          for user in $ALERT_USERS; do mentions+="@${user#@} "; done
+
+          {
+            printf 'The scheduled run of `%s` failed: %s (tested %s)\n\n' "$WORKFLOW" "$RUN_URL" "$tested"
+            printf 'Failed jobs:\n%s\n' "$failed_jobs"
+            printf '\n### Commits since the last passing run\n'
+            [ -z "$good_url" ] || printf '\nLast passing run: %s\n' "$good_url"
+            printf '%s' "$changes"
+            [ -z "$mentions" ] || printf '\ncc %s\n' "$mentions"
+            printf '\nLater failures are added here as comments. The next passing scheduled run closes this issue.\n'
+          } > "${RUNNER_TEMP}/alert-body.md"
+          cat "${RUNNER_TEMP}/alert-body.md"
+
+          gh label create "$LABEL" -R "$REPO" --color B60205 \
+            --description "A scheduled workflow run failed" 2>/dev/null || true
+          gh issue create -R "$REPO" --label "$LABEL" --title "$title" --body-file "${RUNNER_TEMP}/alert-body.md"
