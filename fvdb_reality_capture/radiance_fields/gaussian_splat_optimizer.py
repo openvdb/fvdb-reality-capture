@@ -16,6 +16,7 @@ from scipy.special import logit
 
 from fvdb_reality_capture.sfm_scene import SfmScene, SpatialScaleMode
 
+from ._private.split_randomness import filter_keys, update_child_keys_
 from .base_gaussian_splat_optimizer import (
     BaseGaussianSplatOptimizer,
     gaussian_scale_regularization_loss,
@@ -311,6 +312,12 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         # How many times we've called refine() on this optimizer
         self._refine_count = refine_count
 
+        # Split keys live only for this optimizer's lifetime. On resume, the saved
+        # row order determines the starting keys for subsequent refinements.
+        self._split_seed = torch.initial_seed()
+        self._filter_count = 0
+        self._gaussian_keys = torch.arange(model.num_gaussians, dtype=torch.long, device=model.device)
+
         # A spatial scale for the scene used to interpret 3D scale thresholds in the config
         self._spatial_scale = spatial_scale
 
@@ -529,6 +536,7 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
             new_param.grad = param.grad[indices_or_mask] if param.grad is not None else None
             return new_param
 
+        selected_keys = filter_keys(self._gaussian_keys, indices_or_mask, self._split_seed, self._filter_count)
         self._model.set_state(
             means=_copy_param_and_grad(self._model.means),
             quats=_copy_param_and_grad(self._model.quats),
@@ -538,6 +546,8 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
             shN=_copy_param_and_grad(self._model.shN),
         )
         self._update_optimizer_params_and_state(lambda x: x[indices_or_mask])
+        self._gaussian_keys = selected_keys
+        self._filter_count += 1
 
     @torch.no_grad()
     def refine(self, zero_gradients: bool = True) -> dict[str, int]:
@@ -557,6 +567,10 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
           We split a Gaussian when its 3D size exceeds a threshold value and the gradient of its projected mean over
           time is high on average. In this case, a Gaussian is likely too large for the amount of detail it represents
           and should be split to capture detail in the image.
+
+          Each child's random offset depends on the initial seed, refinement number, parent key and
+          child ordinal. Changing which other Gaussians split leaves these draws unchanged. Loading a
+          checkpoint rebuilds keys from row order, so future offsets can differ from an uninterrupted run.
 
         **Deletion**: Removing a Gaussian from the scene.
 
@@ -632,12 +646,19 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         num_new_gaussians = duplicated_source_indices.shape[0] + split_source_indices.shape[0]
         first_split_index = num_kept + duplicated_source_indices.shape[0]
 
-        # Most parameters of a new Gaussian are copied directly from its source Gaussian. Build a single source-index
-        # map for the final tensors so that refinement and the optional Morton permutation can share one gather. Splits
-        # only need separate values for their randomized means and reduced scales.
-        split_means, split_log_scales = self._compute_split_means_and_log_scales(split_indices)
+        # Gather keys once, then give each new child its own key in the same order as the repeated indices.
+        refined_keys = self._gaussian_keys[refined_source_indices]
+        if num_duplicated > 0:
+            duplicate_keys = refined_keys[num_kept:first_split_index].view(-1, num_duplicated)
+            update_child_keys_(duplicate_keys, self._split_seed, self._refine_count)
+
+        # Split positions are needed before the Morton sort. Defer the other parameter gathers until
+        # after sorting so the large tensors only move once.
         refined_means = self._model.means[refined_source_indices]
-        if split_source_indices.numel() > 0:
+        split_log_scales = None
+        if num_split > 0:
+            split_keys = refined_keys[first_split_index:].view(-1, num_split)
+            split_means, split_log_scales = self._compute_split_means_and_log_scales(split_indices, split_keys)
             refined_means[first_split_index:] = split_means
 
         new_entry_mask = None
@@ -656,10 +677,11 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
             sort_indices = torch.argsort(code)
 
             refined_means = refined_means[sort_indices]
+            refined_keys = refined_keys[sort_indices]
             refined_source_indices = refined_source_indices[sort_indices]
             if num_new_gaussians > 0:
                 new_entry_mask = sort_indices >= num_kept
-            if split_source_indices.numel() > 0:
+            if num_split > 0:
                 split_entry_mask = sort_indices >= first_split_index
                 split_parameter_indices = sort_indices[split_entry_mask] - first_split_index
 
@@ -679,7 +701,7 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
             else:
                 ret = param[refined_source_indices]
 
-            if name == "log_scales" and split_source_indices.numel() > 0:
+            if name == "log_scales" and split_log_scales is not None:
                 if split_entry_mask is None:
                     ret[first_split_index:] = split_log_scales
                 else:
@@ -718,6 +740,7 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
             return ret
 
         self._update_optimizer_params_and_state(update_state_function)
+        self._gaussian_keys = refined_keys
 
         if should_reset_opacities:
             self._reset_opacities()
@@ -1146,7 +1169,8 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         if split_factor < 2:
             raise ValueError("split_factor must be >= 2")
 
-        means_to_add, log_scales_to_add = self._compute_split_means_and_log_scales(split_indices)
+        split_keys = self._gaussian_keys[split_indices].repeat(split_factor, 1)
+        means_to_add, log_scales_to_add = self._compute_split_means_and_log_scales(split_indices, split_keys)
         quats_to_add = self._model.quats[split_indices].repeat(split_factor, 1)  # [S*M, 4]
         sh0_to_add = self._model.sh0[split_indices].repeat(split_factor, 1, 1)  # [S*M, 1, 3]
         shN_to_add = self._model.shN[split_indices].repeat(split_factor, 1, 1)  # [S*M, K-1, 3]
@@ -1167,23 +1191,18 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         }
 
     @torch.no_grad()
-    def _compute_split_means_and_log_scales(self, split_indices: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        """Compute the two split parameters that are not direct copies of the source Gaussians."""
+    def _compute_split_means_and_log_scales(
+        self, split_indices: torch.Tensor, split_keys: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Update split keys in place and compute the means and log scales of their children."""
         split_factor = self._config.insertion_split_factor
-        if split_factor < 2:
-            raise ValueError("split_factor must be >= 2")
-        if split_indices.numel() == 0:
-            return self._model.means.new_empty((0, 3)), self._model.log_scales.new_empty((0, 3))
+        noise = self._model.means.new_empty((*split_keys.shape, 3))
+        update_child_keys_(split_keys, self._split_seed, self._refine_count, noise=noise)
 
         split_scales = self._model.scales[split_indices]  # [M, 3]
         split_quats = nnf.normalize(self._model.quats[split_indices], dim=-1)  # [M, 4]
         rotmats = self._unit_quats_to_rotation_matrices(split_quats)  # [M, 3, 3]
-        split_mean_offsets = torch.einsum(
-            "nij,nj,bnj->bni",
-            rotmats,
-            split_scales,
-            torch.randn(split_factor, split_indices.shape[0], 3, device=self._model.device),
-        )  # [S, M, 3]
+        split_mean_offsets = torch.einsum("nij,nj,bnj->bni", rotmats, split_scales, noise)  # [S, M, 3]
         split_means = (self._model.means[split_indices] + split_mean_offsets).reshape(-1, 3)  # [S*M, 3]
 
         # Scale down each split Gaussian's scale by a factor of 0.8 * split_factor to keep the
