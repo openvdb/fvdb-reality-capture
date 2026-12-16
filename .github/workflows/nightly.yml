@@ -138,7 +138,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ github.event.inputs.branch || 'main' }}
+          ref: ${{ github.event.inputs.branch || github.sha }} # scheduled runs test the commit that triggered them, not a later main
 
       - name: Try to download existing fvdb-core wheel
         id: download_existing_wheel
@@ -268,7 +268,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.inputs.branch || 'main' }}
+          ref: ${{ github.event.inputs.branch || github.sha }} # scheduled runs test the commit that triggered them, not a later main
 
       - name: Generate benchmark env from fvdb-core pins
         env:
@@ -538,7 +538,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-          ref: ${{ github.event.inputs.branch || 'main' }}
+          ref: ${{ github.event.inputs.branch || github.sha }} # scheduled runs test the commit that triggered them, not a later main
 
       - name: Generate benchmark env from fvdb-core pins
         env:

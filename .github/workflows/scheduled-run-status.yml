@@ -123,11 +123,19 @@ jobs:
           set -euo pipefail
           title="Scheduled run failing: ${WORKFLOW}"
           short_sha() { printf '%s' "${1:0:8}"; }
+          # GitHub rejects an issue body or comment over 65536 characters, which
+          # would lose the alert. Lists are capped at MAX_LISTED entries, and
+          # the commit lists are dropped if the body is still over BODY_BUDGET.
+          MAX_LISTED=50
+          BODY_BUDGET=60000
 
           failed_jobs=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" --paginate \
             --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
                   | "- [\(.name)](\(.html_url)) (\(.conclusion))"')
           [ -n "$failed_jobs" ] || failed_jobs="- (no failed jobs found; see the run)"
+          if [ "$(wc -l <<< "$failed_jobs")" -gt "$MAX_LISTED" ]; then
+            failed_jobs="$(head -n "$MAX_LISTED" <<< "$failed_jobs")"$'\n'"- (more failed jobs; see the run)"
+          fi
 
           tested="\`$(short_sha "$SHA")\`"
           if [ -n "$UPSTREAM_REPO" ] && [ -n "$UPSTREAM_SHA" ]; then
@@ -168,15 +176,20 @@ jobs:
             fi
           done <<< "$passing"
 
-          # Markdown list of the commits in a compare response (file $1) of
-          # repo $2, each with its author @mentioned. Fields are split on the
+          # Markdown list of the newest MAX_LISTED commits in a compare response
+          # (file $1) of repo $2, each with its author @mentioned, with long
+          # headlines and names cut short. Fields are split on the
           # ASCII unit separator, which, unlike a tab, read does not merge when
           # a field is empty. Headlines and unlinked author names are defused
           # so they mention nobody, and an upstream headline's #N ($3 = 1) is
           # qualified so it links to the upstream PR, not this repository's.
           commit_list() {
             local compare="$1" repo="$2" qualify="$3"
-            jq -r '.commits[] | [.sha, (.author.login // ""), (.commit.author.name // ""), (.commit.message | split("\n")[0])] | join("\u001f")' "$compare" \
+            jq -r --argjson max "$MAX_LISTED" '
+                def cut($n): if length > $n then .[0:$n - 3] + "..." else . end;
+                .commits[-$max:][]
+                | [.sha, (.author.login // ""), (.commit.author.name // "" | cut(40)), (.commit.message | split("\n")[0] | cut(120))]
+                | join("\u001f")' "$compare" \
               | while IFS=$'\x1f' read -r sha login name headline; do
                   if [ "$qualify" = 1 ]; then
                     headline=$(printf '%s' "$headline" | sed -E "s~(^|[^[:alnum:]_/])#([0-9]+)~\1${repo}#\2~g")
@@ -191,24 +204,30 @@ jobs:
                 done
           }
 
+          # changes_brief is changes without the commit lists, for a body that
+          # would otherwise be over budget.
           changes=""
+          changes_brief=""
           any_changes=0
           unknown=0
           section() {
-            local repo="$1" from="$2" to="$3" qualify="$4" range compare list status behind total shown
+            local repo="$1" from="$2" to="$3" qualify="$4" range compare list status behind total shown hdr
             if [ -z "$from" ]; then
-              changes+=$'\n'"**${repo}**: tested \`$(short_sha "$to")\`; the last passing run's commit is unknown."$'\n'
+              hdr=$'\n'"**${repo}**: tested \`$(short_sha "$to")\`; the last passing run's commit is unknown."$'\n'
+              changes+="$hdr" changes_brief+="$hdr"
               unknown=1
               return
             fi
             if [ "$from" = "$to" ]; then
-              changes+=$'\n'"**${repo}**: unchanged at \`$(short_sha "$to")\`."$'\n'
+              hdr=$'\n'"**${repo}**: unchanged at \`$(short_sha "$to")\`."$'\n'
+              changes+="$hdr" changes_brief+="$hdr"
               return
             fi
             range="[\`$(short_sha "$from")\`...\`$(short_sha "$to")\`](https://github.com/${repo}/compare/${from}...${to})"
             compare="${RUNNER_TEMP}/compare.json"
             if ! gh api "repos/${repo}/compare/${from}...${to}" > "$compare"; then
-              changes+=$'\n'"**${repo}**: could not compare ${range}."$'\n'
+              hdr=$'\n'"**${repo}**: could not compare ${range}."$'\n'
+              changes+="$hdr" changes_brief+="$hdr"
               unknown=1
               return
             fi
@@ -218,20 +237,23 @@ jobs:
             status=$(jq -r '.status' "$compare")
             behind=$(jq -r '.behind_by' "$compare")
             total=$(jq -r '.total_commits' "$compare")
-            shown=$(jq -r '.commits | length' "$compare")
+            shown=$(jq -r --argjson max "$MAX_LISTED" '.commits[-$max:] | length' "$compare")
             list=$(commit_list "$compare" "$repo" "$qualify")
-            changes+=$'\n'"**${repo}** ${range}:"$'\n'
+            hdr=$'\n'"**${repo}** ${range}:"$'\n'
             if [ "$status" = behind ] || [ "$status" = diverged ]; then
-              changes+="Moved back: ${behind} commit(s) in the last passing run are no longer included."$'\n'
+              hdr+="Moved back: ${behind} commit(s) in the last passing run are no longer included."$'\n'
             fi
+            changes+="$hdr" changes_brief+="$hdr"
             [ -z "$list" ] || changes+="${list}"$'\n'
             if [ "$shown" -lt "$total" ]; then
-              changes+="(${shown} of ${total} commits shown; see the comparison for the rest.)"$'\n'
+              changes+="(The newest ${shown} of ${total} commits are shown; see the comparison for the rest.)"$'\n'
             fi
+            [ "$total" = 0 ] || changes_brief+="(${total} commits, not listed to keep this report within the issue size limit; see the comparison.)"$'\n'
           }
 
           if [ -z "$good_url" ]; then
             changes=$'\n'"No earlier passing scheduled run was found, so there is nothing to compare against."$'\n'
+            changes_brief="$changes"
             unknown=1
           else
             section "$REPO" "$good_sha" "$SHA" 0
@@ -240,21 +262,34 @@ jobs:
             fi
           fi
           if [ "$any_changes" = 0 ] && [ "$unknown" = 0 ]; then
-            changes+=$'\n'"No code changed since the last passing run, so the cause is likely outside it: a dependency release, a package index, or the runner environment."$'\n'
+            hdr=$'\n'"No code changed since the last passing run, so the cause is likely outside it: a dependency release, a package index, or the runner environment."$'\n'
+            changes+="$hdr" changes_brief+="$hdr"
           fi
 
+          # At most MAX_LISTED users, each cut to GitHub's 39-character login
+          # limit, so the variable cannot push the body over the limit either.
           mentions=""
-          for user in $ALERT_USERS; do mentions+="@${user#@} "; done
+          listed=0
+          for user in $ALERT_USERS; do
+            [ "$listed" -lt "$MAX_LISTED" ] || break
+            user=${user#@}
+            mentions+="@${user:0:39} "
+            listed=$((listed + 1))
+          done
 
-          {
+          write_body() {
             printf 'The scheduled run of `%s` failed: %s (tested %s)\n\n' "$WORKFLOW" "$RUN_URL" "$tested"
             printf 'Failed jobs:\n%s\n' "$failed_jobs"
             printf '\n### Commits since the last passing run\n'
             [ -z "$good_url" ] || printf '\nLast passing run: %s\n' "$good_url"
-            printf '%s' "$changes"
+            printf '%s' "$1"
             [ -z "$mentions" ] || printf '\ncc %s\n' "$mentions"
             printf '\nLater failures are added here as comments. The next passing scheduled run closes this issue.\n'
-          } > "${RUNNER_TEMP}/alert-body.md"
+          }
+          write_body "$changes" > "${RUNNER_TEMP}/alert-body.md"
+          if [ "$(wc -m < "${RUNNER_TEMP}/alert-body.md")" -gt "$BODY_BUDGET" ]; then
+            write_body "$changes_brief" > "${RUNNER_TEMP}/alert-body.md"
+          fi
           cat "${RUNNER_TEMP}/alert-body.md"
 
           gh label create "$LABEL" -R "$REPO" --color B60205 \
