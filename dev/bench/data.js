@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797434841362,
+  "lastUpdate": 1797434843819,
   "repoUrl": "https://github.com/openvdb/fvdb-reality-capture",
   "entries": {
     "fvdb-reality-capture Benchmark with pytest-benchmark": [
@@ -41098,6 +41098,88 @@ window.BENCHMARK_DATA = {
           {
             "name": "garden/fvdb_mcmc - training_time",
             "value": 676.8,
+            "unit": "seconds"
+          },
+          {
+            "name": "garden/fvdb_mcmc - peak_gpu_memory_gb",
+            "value": 3.6384,
+            "unit": "GB"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mark Harris",
+            "username": "harrism",
+            "email": "mharris@nvidia.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "46673dfe34270e224e62311f3a9c52842789cd57",
+          "message": "Pin libblas instead of blas in the benchmark env for PyTorch 2.15 (#392)\n\n## Summary\n\nThe nightly benchmarks have failed every night since 2026-12-03 (e.g.\nruns\n[47093111200](https://github.com/openvdb/fvdb-reality-capture/actions/runs/47093111200),\n[49272184215](https://github.com/openvdb/fvdb-reality-capture/actions/runs/49272184215)).\nBoth the comparative and unit benchmark jobs fail in `setup-micromamba`\nwith `Could not solve for environment specs`, and the publish job then\nfails because there are no results.\n\nopenvdb/fvdb-core#901 moved fvdb-core to PyTorch 2.15, so the nightly's\ngenerated benchmark env now asks for `pytorch-gpu=2.15.0=cuda134*`.\nconda-forge's PyTorch 2.15 mkl builds need `mkl>=2026.2.1`, and the\n`blas` metapackage has no build for it, so the env's `blas=*=mkl` pin\nconflicts with every PyTorch 2.15 build. fvdb-core fixed the same\nconflict in its own envs by pinning `libblas=*=*mkl`, which still\nselects MKL BLAS.\n\n## Changes\n\n- `benchmark_environment.yml`: `blas=*=mkl` -> `libblas=*=*mkl`.\n- `scripts/generate_benchmark_env.py`: also copies the `libblas` pin\nfrom fvdb-core's `env/build_environment.yml`, so the next change there\nfollows automatically. It's optional: fvdb-core commits from before #901\nhave no `libblas` line, and benchmarking one of them keeps the env's own\npin, which also solves with PyTorch 2.14.1.\n\n## Test plan\n\n- [x] Solver dry-run of the env's conda dependencies (`mamba env create\n--dry-run`, `CONDA_OVERRIDE_CUDA=13.4`): fails with the old pin, the\nsame way as CI. With `libblas=*=*mkl` it solves to `pytorch-gpu 2.15.0\ncuda134_mkl`, `mkl 2026.2.1`, `torchvision 0.29.2`.\n- [x] `libblas=*=*mkl` with `pytorch-gpu=2.14.1=cuda134*` also solves.\n- [x] `scripts/generate_benchmark_env.py --check --ref main`: up to\ndate. `--ref 1415516` (before #901): syncs only `pytorch-gpu`, keeps\n`libblas`. A mismatched `libblas` line is reported by `--check`.\n- [x] `ruff check` / `ruff format --check` (0.15.7).\n- [ ] Dispatch `fvdb-reality-capture Nightly Benchmarks` on this branch\nand confirm the env installs and both benchmark jobs pass. The env's\n`pip:` section can't be checked until the conda part solves.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nSigned-off-by: Mark Harris <mharris@nvidia.com>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-15T07:18:25Z",
+          "url": "https://github.com/openvdb/fvdb-reality-capture/commit/46673dfe34270e224e62311f3a9c52842789cd57"
+        },
+        "date": 1797434843527,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "bicycle/fvdb_default - training_time",
+            "value": 650.97,
+            "unit": "seconds"
+          },
+          {
+            "name": "bicycle/fvdb_default - peak_gpu_memory_gb",
+            "value": 4.5817,
+            "unit": "GB"
+          },
+          {
+            "name": "bicycle/fvdb_mcmc - training_time",
+            "value": 319.58,
+            "unit": "seconds"
+          },
+          {
+            "name": "bicycle/fvdb_mcmc - peak_gpu_memory_gb",
+            "value": 1.4479,
+            "unit": "GB"
+          },
+          {
+            "name": "bonsai/fvdb_default - training_time",
+            "value": 437.06,
+            "unit": "seconds"
+          },
+          {
+            "name": "bonsai/fvdb_default - peak_gpu_memory_gb",
+            "value": 1.6101,
+            "unit": "GB"
+          },
+          {
+            "name": "bonsai/fvdb_mcmc - training_time",
+            "value": 566.69,
+            "unit": "seconds"
+          },
+          {
+            "name": "bonsai/fvdb_mcmc - peak_gpu_memory_gb",
+            "value": 1.556,
+            "unit": "GB"
+          },
+          {
+            "name": "garden/fvdb_default - training_time",
+            "value": 832.93,
+            "unit": "seconds"
+          },
+          {
+            "name": "garden/fvdb_default - peak_gpu_memory_gb",
+            "value": 5.5677,
+            "unit": "GB"
+          },
+          {
+            "name": "garden/fvdb_mcmc - training_time",
+            "value": 665.77,
             "unit": "seconds"
           },
           {
