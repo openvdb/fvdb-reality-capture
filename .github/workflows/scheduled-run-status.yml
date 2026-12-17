@@ -323,6 +323,12 @@ jobs:
             section "$REPO" "$good_sha" "$SHA" 0
             if [ -n "$UPSTREAM_REPO" ] && [ -n "$UPSTREAM_SHA" ]; then
               section "$UPSTREAM_REPO" "$good_upstream_sha" "$UPSTREAM_SHA" 1
+            elif [ -n "$UPSTREAM_REPO" ]; then
+              # The caller could not say which upstream commit it tested, so
+              # "no code changed" cannot be concluded.
+              hdr=$'\n'"**${UPSTREAM_REPO}**: the commit this run tested is unknown."$'\n'
+              changes+="$hdr" changes_brief+="$hdr"
+              unknown=1
             fi
           fi
           if [ "$any_changes" = 0 ] && [ "$unknown" = 0 ]; then
