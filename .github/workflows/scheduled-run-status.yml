@@ -31,7 +31,8 @@
 #   failure compares against.
 #
 # Manual (workflow_dispatch) runs, and runs the caller marks as skipped because
-# they tested nothing, report nothing.
+# they tested nothing, report nothing. Nor does a re-run of a scheduled run
+# that is no longer the newest one.
 #
 # This file is meant to be copied unchanged into each fVDB repository that has
 # scheduled workflows.
@@ -88,6 +89,30 @@ jobs:
       LABEL: scheduled-run-alert
       STATE_ARTIFACT: scheduled-run-status
     steps:
+      # A re-run of an older scheduled run keeps its event and commit. Left
+      # alone, a re-run that passes would close an alert a newer run opened,
+      # and one that fails would report an out-of-date commit. Only the newest
+      # scheduled run touches the issue; a newer run still in progress reports
+      # for itself. Runs are compared by id, so re-running the newest run still
+      # updates the issue. If the lookup fails, report anyway.
+      - name: Check this is the newest scheduled run
+        id: newest
+        run: |
+          set -uo pipefail
+          workflow_id=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}" --jq .workflow_id) || workflow_id=""
+          newest=""
+          if [ -n "$workflow_id" ]; then
+            newest=$(gh api "repos/${REPO}/actions/workflows/${workflow_id}/runs?event=schedule&branch=${BRANCH}&per_page=1" \
+              --jq '.workflow_runs[0].id // empty') || newest=""
+          fi
+          current=true
+          if [ -n "$newest" ] && [ "$newest" != "$RUN_ID" ]; then
+            echo "::notice::A newer scheduled run (${newest}) reports for itself; leaving the alert issue alone."
+            current=false
+          fi
+          echo "current=${current}" >> "$GITHUB_OUTPUT"
+          echo "workflow-id=${workflow_id}" >> "$GITHUB_OUTPUT"
+
       - name: Record the tested commits
         if: ${{ !inputs.failed }}
         run: |
@@ -110,7 +135,7 @@ jobs:
           overwrite: true
 
       - name: Close the alert issue
-        if: ${{ !inputs.failed }}
+        if: ${{ !inputs.failed && steps.newest.outputs.current == 'true' }}
         run: |
           set -euo pipefail
           title="Scheduled run failing: ${WORKFLOW}"
@@ -120,8 +145,13 @@ jobs:
             gh issue close "$existing" -R "$REPO" --reason completed --comment "Passed again: ${RUN_URL}"
           fi
 
+      # Only opening or commenting on the issue may fail this step. Every
+      # lookup that just adds detail falls back to less detail, so that an API
+      # error cannot leave a failed run unreported.
       - name: Open or update the alert issue
-        if: ${{ inputs.failed }}
+        if: ${{ inputs.failed && steps.newest.outputs.current == 'true' }}
+        env:
+          WORKFLOW_ID: ${{ steps.newest.outputs.workflow-id }}
         run: |
           set -euo pipefail
           title="Scheduled run failing: ${WORKFLOW}"
@@ -134,7 +164,7 @@ jobs:
 
           failed_jobs=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" --paginate \
             --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out")
-                  | "- [\(.name)](\(.html_url)) (\(.conclusion))"')
+                  | "- [\(.name)](\(.html_url)) (\(.conclusion))"') || failed_jobs=""
           [ -n "$failed_jobs" ] || failed_jobs="- (no failed jobs found; see the run)"
           if [ "$(wc -l <<< "$failed_jobs")" -gt "$MAX_LISTED" ]; then
             failed_jobs="$(head -n "$MAX_LISTED" <<< "$failed_jobs")"$'\n'"- (more failed jobs; see the run)"
@@ -145,8 +175,10 @@ jobs:
             tested="${tested} with ${UPSTREAM_REPO} \`$(short_sha "$UPSTREAM_SHA")\`"
           fi
 
+          # If the open issue cannot be looked up, open a new one: a duplicate
+          # is better than no alert.
           existing=$(gh issue list -R "$REPO" --label "$LABEL" --state open --limit 100 --json number,title \
-            | jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty')
+            | jq -r --arg t "$title" '[.[] | select(.title == $t)][0].number // empty') || existing=""
           if [ -n "$existing" ]; then
             printf 'Failed again: %s (tested %s)\n\nFailed jobs:\n%s\n' "$RUN_URL" "$tested" "$failed_jobs" \
               | gh issue comment "$existing" -R "$REPO" --body-file -
@@ -159,20 +191,25 @@ jobs:
           # newest passing run's own commit, with no upstream commit. 100 runs
           # reach back past the recorded commits' 90-day retention for a daily
           # schedule.
-          workflow_id=$(gh api "repos/${REPO}/actions/runs/${RUN_ID}" --jq .workflow_id)
-          passing=$(gh api "repos/${REPO}/actions/workflows/${workflow_id}/runs?event=schedule&status=success&branch=${BRANCH}&per_page=100" \
-            --jq '.workflow_runs[] | "\(.id) \(.head_sha) \(.html_url)"')
+          passing=""
+          if [ -n "$WORKFLOW_ID" ]; then
+            passing=$(gh api "repos/${REPO}/actions/workflows/${WORKFLOW_ID}/runs?event=schedule&status=success&branch=${BRANCH}&per_page=100" \
+              --jq '.workflow_runs[] | "\(.id) \(.head_sha) \(.html_url)"') || passing=""
+          fi
           good_sha="" good_upstream_sha="" good_url=""
           state_dir="${RUNNER_TEMP}/last-passing-state"
           while read -r run_id head_sha html_url; do
             [ -n "$run_id" ] || continue
             [ -n "$good_url" ] || { good_sha="$head_sha"; good_url="$html_url"; }
             has_state=$(gh api "repos/${REPO}/actions/runs/${run_id}/artifacts?name=${STATE_ARTIFACT}" \
-              --jq '[.artifacts[] | select(.expired | not)] | length')
-            if [ "${has_state:-0}" -gt 0 ] && gh run download "$run_id" -R "$REPO" -n "$STATE_ARTIFACT" -D "$state_dir" >/dev/null 2>&1; then
-              good_sha=$(jq -r '.sha' "${state_dir}/commits.json")
-              if [ "$(jq -r '.upstream_repo' "${state_dir}/commits.json")" = "$UPSTREAM_REPO" ]; then
-                good_upstream_sha=$(jq -r '.upstream_sha' "${state_dir}/commits.json")
+              --jq '[.artifacts[] | select(.expired | not)] | length') || has_state=0
+            [ "${has_state:-0}" != 0 ] || continue
+            rm -rf "$state_dir"
+            if gh run download "$run_id" -R "$REPO" -n "$STATE_ARTIFACT" -D "$state_dir" >/dev/null 2>&1 \
+                && recorded_sha=$(jq -er '.sha' "${state_dir}/commits.json"); then
+              good_sha="$recorded_sha"
+              if [ "$(jq -r '.upstream_repo // ""' "${state_dir}/commits.json")" = "$UPSTREAM_REPO" ]; then
+                good_upstream_sha=$(jq -r '.upstream_sha // ""' "${state_dir}/commits.json")
               fi
               good_url="$html_url"
               break
@@ -191,7 +228,7 @@ jobs:
             jq -r '
                 def cut($n): if length > $n then .[0:$n - 3] + "..." else . end;
                 .[]
-                | [.sha, (.author.login // ""), (.commit.author.name // "" | cut(40)), (.commit.message | split("\n")[0] | cut(120))]
+                | [.sha, (.author.login // ""), (.commit.author.name // "" | cut(40)), ((.commit.message // "") | split("\n")[0] // "" | cut(120))]
                 | join("\u001f")' "$commits" \
               | while IFS=$'\x1f' read -r sha login name headline; do
                   if [ "$qualify" = 1 ]; then
@@ -241,7 +278,11 @@ jobs:
               compare_failed
               return
             fi
-            total=$(jq -r '.total_commits' "$compare")
+            if ! total=$(jq -er '.total_commits' "$compare") || ! [[ "$total" =~ ^[0-9]+$ ]]; then
+              compare_failed
+              return
+            fi
+            total=$((10#$total)) # base 10, whatever leading zeros it has
             pages=$(( (total + MAX_LISTED - 1) / MAX_LISTED ))
             : > "${commits}.pages"
             for page in $((pages - 1)) "$pages"; do
@@ -251,14 +292,17 @@ jobs:
                 return
               fi
             done
-            jq -s --argjson max "$MAX_LISTED" 'add // [] | .[-$max:]' "${commits}.pages" > "$commits"
+            if ! jq -s --argjson max "$MAX_LISTED" 'add // [] | arrays | .[-$max:]' "${commits}.pages" > "$commits" \
+                || ! [ -s "$commits" ] || ! list=$(commit_list "$commits" "$repo" "$qualify"); then
+              compare_failed
+              return
+            fi
             # A different commit is a code change even when no commits are
             # ahead of the last passing one (a rollback).
             any_changes=1
             status=$(jq -r '.status' "$compare")
             behind=$(jq -r '.behind_by' "$compare")
             shown=$(jq -r 'length' "$commits")
-            list=$(commit_list "$commits" "$repo" "$qualify")
             hdr=$'\n'"**${repo}** ${range}:"$'\n'
             if [ "$status" = behind ] || [ "$status" = diverged ]; then
               hdr+="Moved back: ${behind} commit(s) in the last passing run are no longer included."$'\n'
