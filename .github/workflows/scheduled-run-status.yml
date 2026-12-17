@@ -105,6 +105,9 @@ jobs:
           name: scheduled-run-status
           path: ${{ runner.temp }}/scheduled-run-status/commits.json
           retention-days: 90
+          # A re-run of this job (say, after closing the issue failed) uploads
+          # the same name again in the same run, which is otherwise an error.
+          overwrite: true
 
       - name: Close the alert issue
         if: ${{ !inputs.failed }}
@@ -176,20 +179,20 @@ jobs:
             fi
           done <<< "$passing"
 
-          # Markdown list of the newest MAX_LISTED commits in a compare response
-          # (file $1) of repo $2, each with its author @mentioned, with long
+          # Markdown list of the commits in a JSON array (file $1) of repo $2,
+          # each with its author @mentioned, with long
           # headlines and names cut short. Fields are split on the
           # ASCII unit separator, which, unlike a tab, read does not merge when
           # a field is empty. Headlines and unlinked author names are defused
           # so they mention nobody, and an upstream headline's #N ($3 = 1) is
           # qualified so it links to the upstream PR, not this repository's.
           commit_list() {
-            local compare="$1" repo="$2" qualify="$3"
-            jq -r --argjson max "$MAX_LISTED" '
+            local commits="$1" repo="$2" qualify="$3"
+            jq -r '
                 def cut($n): if length > $n then .[0:$n - 3] + "..." else . end;
-                .commits[-$max:][]
+                .[]
                 | [.sha, (.author.login // ""), (.commit.author.name // "" | cut(40)), (.commit.message | split("\n")[0] | cut(120))]
-                | join("\u001f")' "$compare" \
+                | join("\u001f")' "$commits" \
               | while IFS=$'\x1f' read -r sha login name headline; do
                   if [ "$qualify" = 1 ]; then
                     headline=$(printf '%s' "$headline" | sed -E "s~(^|[^[:alnum:]_/])#([0-9]+)~\1${repo}#\2~g")
@@ -211,7 +214,7 @@ jobs:
           any_changes=0
           unknown=0
           section() {
-            local repo="$1" from="$2" to="$3" qualify="$4" range compare list status behind total shown hdr
+            local repo="$1" from="$2" to="$3" qualify="$4" range compare commits list status behind total shown hdr pages page
             if [ -z "$from" ]; then
               hdr=$'\n'"**${repo}**: tested \`$(short_sha "$to")\`; the last passing run's commit is unknown."$'\n'
               changes+="$hdr" changes_brief+="$hdr"
@@ -224,21 +227,38 @@ jobs:
               return
             fi
             range="[\`$(short_sha "$from")\`...\`$(short_sha "$to")\`](https://github.com/${repo}/compare/${from}...${to})"
+            # The compare API lists commits oldest first and, unpaginated, only
+            # the first 250. Ask for the totals alone, then for the last two
+            # pages of MAX_LISTED, which always hold the newest MAX_LISTED.
             compare="${RUNNER_TEMP}/compare.json"
-            if ! gh api "repos/${repo}/compare/${from}...${to}" > "$compare"; then
+            commits="${RUNNER_TEMP}/compare-commits.json"
+            compare_failed() {
               hdr=$'\n'"**${repo}**: could not compare ${range}."$'\n'
               changes+="$hdr" changes_brief+="$hdr"
               unknown=1
+            }
+            if ! gh api "repos/${repo}/compare/${from}...${to}?per_page=1" > "$compare"; then
+              compare_failed
               return
             fi
+            total=$(jq -r '.total_commits' "$compare")
+            pages=$(( (total + MAX_LISTED - 1) / MAX_LISTED ))
+            : > "${commits}.pages"
+            for page in $((pages - 1)) "$pages"; do
+              [ "$page" -ge 1 ] || continue
+              if ! gh api "repos/${repo}/compare/${from}...${to}?per_page=${MAX_LISTED}&page=${page}" --jq '.commits' >> "${commits}.pages"; then
+                compare_failed
+                return
+              fi
+            done
+            jq -s --argjson max "$MAX_LISTED" 'add // [] | .[-$max:]' "${commits}.pages" > "$commits"
             # A different commit is a code change even when no commits are
             # ahead of the last passing one (a rollback).
             any_changes=1
             status=$(jq -r '.status' "$compare")
             behind=$(jq -r '.behind_by' "$compare")
-            total=$(jq -r '.total_commits' "$compare")
-            shown=$(jq -r --argjson max "$MAX_LISTED" '.commits[-$max:] | length' "$compare")
-            list=$(commit_list "$compare" "$repo" "$qualify")
+            shown=$(jq -r 'length' "$commits")
+            list=$(commit_list "$commits" "$repo" "$qualify")
             hdr=$'\n'"**${repo}** ${range}:"$'\n'
             if [ "$status" = behind ] || [ "$status" = diverged ]; then
               hdr+="Moved back: ${behind} commit(s) in the last passing run are no longer included."$'\n'
