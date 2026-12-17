@@ -668,8 +668,8 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
             # Compute normalized Gaussian means in the range of [0, 1 << 21) and their Morton encoding. Apply the
             # permutation to the compact source-index map before gathering the large model and Adam tensors. This avoids
             # materializing the full refined state and then moving all of it a second time solely for sorting.
-            bbox_min = torch.min(refined_means)
-            bbox_max = torch.max(refined_means)
+            bbox_min = torch.min(refined_means, dim=0).values
+            bbox_max = torch.max(refined_means, dim=0).values
             bbox_area = bbox_max - bbox_min
             normalized_means = (refined_means - bbox_min) / bbox_area
             ijks = (normalized_means * ((1 << 21) - 1)).to(torch.int32)

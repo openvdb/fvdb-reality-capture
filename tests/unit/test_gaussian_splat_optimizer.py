@@ -61,6 +61,7 @@ class GaussianSplatOptimizerBatchSizeTests(unittest.TestCase):
 class GaussianSplatOptimizerRefinementRemappingTests(unittest.TestCase):
     def test_sorted_refinement_matches_two_pass_reference(self):
         num_gaussians = 8
+        # Give the y axis a larger extent so that shared and per-axis bounds produce different Morton orders.
         model = GaussianSplat3d.from_tensors(
             means=torch.tensor(
                 [
@@ -69,7 +70,7 @@ class GaussianSplatOptimizerRefinementRemappingTests(unittest.TestCase):
                     [0.9, 0.8, 0.2],
                     [0.1, 0.4, 0.9],
                     [0.6, 0.3, 0.7],
-                    [0.4, 0.9, 0.1],
+                    [0.4, 9.0, 0.1],
                     [0.7, 0.2, 0.8],
                     [0.3, 0.6, 0.4],
                 ]
@@ -148,8 +149,8 @@ class GaussianSplatOptimizerRefinementRemappingTests(unittest.TestCase):
             )
             for name in old_parameters
         }
-        bbox_min = torch.min(unsorted_parameters["means"])
-        bbox_max = torch.max(unsorted_parameters["means"])
+        bbox_min = torch.min(unsorted_parameters["means"], dim=0).values
+        bbox_max = torch.max(unsorted_parameters["means"], dim=0).values
         normalized_means = (unsorted_parameters["means"] - bbox_min) / (bbox_max - bbox_min)
         codes = morton((normalized_means * ((1 << 21) - 1)).to(torch.int32))
         sort_indices = torch.argsort(codes)
