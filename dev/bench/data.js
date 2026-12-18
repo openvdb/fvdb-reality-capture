@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797434843819,
+  "lastUpdate": 1797593485202,
   "repoUrl": "https://github.com/openvdb/fvdb-reality-capture",
   "entries": {
     "fvdb-reality-capture Benchmark with pytest-benchmark": [
@@ -20727,6 +20727,133 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.000227572758996491",
             "extra": "mean: 12.718741303354804 msec\nrounds: 89"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mark Harris",
+            "username": "harrism",
+            "email": "mharris@nvidia.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "ad0dcf6ace07e443198b9c6107e5cac327ba417f",
+          "message": "CI: report scheduled run failures in an issue (#393)\n\nGitHub emails a scheduled run's failure only to whoever last edited the\nworkflow's `cron` line. For `nightly.yml` that is harrism (#164, Nov\n2025), so the nightly benchmarks failed every night from Dec 3 to Dec 14\n(fixed by #392) with only one person notified, and the failure was\nvisible to nobody else.\n\nThis adds `.github/workflows/scheduled-run-status.yml`, a reusable\nworkflow that a scheduled workflow calls as its last job, and calls it\nfrom the nightly benchmarks.\n\nOn a scheduled run:\n- **First failure**: opens an issue labelled `scheduled-run-alert`,\ntitled `Scheduled run failing: <workflow name>`. It links the failed\njobs, cc's the users in the `SCHEDULED_RUN_ALERT_USERS` repository\nvariable (already set: harrism, swahtz, matthewdcong), and lists the\ncommits since the last passing scheduled run, in this repository and in\nfvdb-core, with their authors @mentioned. When neither repository\nchanged it says the cause is likely outside the code (a dependency\nrelease, package index or runner), as it was for the PyTorch 2.15 / MKL\nbreakage. It also notes when the upstream commit moved back to an older\none, and when a long comparison is truncated.\n- **Later failures** while the issue is open: one comment with the run\nand failed-job links, without mentions.\n- **A pass** closes the issue and uploads the tested commit SHAs (this\nrepo and fvdb-core) as a small artifact, which the next failure compares\nagainst.\n- **Manual (`workflow_dispatch`) runs**, and runs that skip because\nneither repository changed since the last published run, report nothing,\nso a skip cannot close an open alert.\n\nCommit headlines and unlinked author names are defused (`@` rendered as\n`&#64;`) so they cannot mention anyone, and upstream `#N` references are\nqualified as `openvdb/fvdb-core#N` so they link to the right PR.\n\nThe workflow is meant to be copied unchanged into fvdb-core for\n`nightly-publish.yml` and `weekly-compat.yml` in a follow-up.\n\nNotes:\n- The first failure after this merges can compare only this repository's\ncommits: the fvdb-core baseline is recorded from the first passing run\nonward.\n- The `status` job needs every other job in `nightly.yml`; a job added\nlater must be added to its `needs` list too.\n\n## Test plan\n- Extracted the report scripts and ran them locally against the real\nrepositories with a `gh` shim that passes reads through and prints\nwrites: first failure (listing #392's window, including\nopenvdb/fvdb-core#901), repeat failure with an open issue, no code\nchanges, no recorded baseline, an upstream rollback, a pass closing the\nissue, and a crafted compare response with an empty login, an `@` in an\nauthor name and headline, and 3 of 300 commits shown.\n- `actionlint` (with shellcheck): only SC2016 info for intentional\nsingle-quoted Markdown backticks.\n- `zizmor --offline`: no new findings.\n- Codex review: the first pass found four issues (field splitting on\nempty logins could misattribute and inject a mention; the passing-run\nsearch could stop too early; an upstream rollback read as \"no code\nchanged\"; silent truncation over 250 commits), all fixed; the second\npass found none.\n- Not yet exercised in Actions: it only acts on scheduled runs, so the\nnext nightly after merge is the first real run (a pass, so it records\nthe baseline and closes nothing).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nSigned-off-by: Mark Harris <mharris@nvidia.com>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T21:49:39Z",
+          "url": "https://github.com/openvdb/fvdb-reality-capture/commit/ad0dcf6ace07e443198b9c6107e5cac327ba417f"
+        },
+        "date": 1797593482961,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00000664]",
+            "value": 7415.139233056891,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00001212021040384966",
+            "extra": "mean: 134.85923440816498 usec\nrounds: 5644"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00000664]",
+            "value": 896.6701277075592,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00003248283801429832",
+            "extra": "mean: 1.1152373309866088 msec\nrounds: 994"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00000664]",
+            "value": 809.9437029495086,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000016805620541082467",
+            "extra": "mean: 1.2346537127930968 msec\nrounds: 766"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00000664]",
+            "value": 203.4057628566157,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005837108288129438",
+            "extra": "mean: 4.916281554446015 msec\nrounds: 1901"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00006640]",
+            "value": 343.2709637939501,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005813859450645058",
+            "extra": "mean: 2.9131505588111857 msec\nrounds: 4914"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00006640]",
+            "value": 148.59746126024106,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008154327242656667",
+            "extra": "mean: 6.729590071856506 msec\nrounds: 167"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00006640]",
+            "value": 103.37814746525294,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007676811739326749",
+            "extra": "mean: 9.6732242211645 msec\nrounds: 104"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00006640]",
+            "value": 28.805253993564083,
+            "unit": "iter/sec",
+            "range": "stddev: 0.004009302526233792",
+            "extra": "mean: 34.715888991064915 msec\nrounds: 1790"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00016600]",
+            "value": 276.6927123264233,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006106457252464267",
+            "extra": "mean: 3.614117594901696 msec\nrounds: 6865"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00016600]",
+            "value": 110.01691890677691,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00012134532026315429",
+            "extra": "mean: 9.089511049181011 msec\nrounds: 122"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00016600]",
+            "value": 79.04277781196431,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010439374418585534",
+            "extra": "mean: 12.651377237511952 msec\nrounds: 80"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00016600]",
+            "value": 22.296794511168365,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005030178559556504",
+            "extra": "mean: 44.84949616856829 msec\nrounds: 1928"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00000664]",
+            "value": 763.8248677186748,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000033197249257725273",
+            "extra": "mean: 1.309200632583111 msec\nrounds: 841"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00006640]",
+            "value": 101.45173600599503,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00016909424438560174",
+            "extra": "mean: 9.85690377876735 msec\nrounds: 113"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00016600]",
+            "value": 79.09975697398998,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00021045319807292607",
+            "extra": "mean: 12.642263873564435 msec\nrounds: 87"
           }
         ]
       }
