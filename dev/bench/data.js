@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797593485202,
+  "lastUpdate": 1797606806813,
   "repoUrl": "https://github.com/openvdb/fvdb-reality-capture",
   "entries": {
     "fvdb-reality-capture Benchmark with pytest-benchmark": [
@@ -31075,6 +31075,88 @@ window.BENCHMARK_DATA = {
           {
             "name": "garden/fvdb_mcmc - SSIM",
             "value": 0.8666,
+            "unit": ""
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Mark Harris",
+            "username": "harrism",
+            "email": "mharris@nvidia.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "ad0dcf6ace07e443198b9c6107e5cac327ba417f",
+          "message": "CI: report scheduled run failures in an issue (#393)\n\nGitHub emails a scheduled run's failure only to whoever last edited the\nworkflow's `cron` line. For `nightly.yml` that is harrism (#164, Nov\n2025), so the nightly benchmarks failed every night from Dec 3 to Dec 14\n(fixed by #392) with only one person notified, and the failure was\nvisible to nobody else.\n\nThis adds `.github/workflows/scheduled-run-status.yml`, a reusable\nworkflow that a scheduled workflow calls as its last job, and calls it\nfrom the nightly benchmarks.\n\nOn a scheduled run:\n- **First failure**: opens an issue labelled `scheduled-run-alert`,\ntitled `Scheduled run failing: <workflow name>`. It links the failed\njobs, cc's the users in the `SCHEDULED_RUN_ALERT_USERS` repository\nvariable (already set: harrism, swahtz, matthewdcong), and lists the\ncommits since the last passing scheduled run, in this repository and in\nfvdb-core, with their authors @mentioned. When neither repository\nchanged it says the cause is likely outside the code (a dependency\nrelease, package index or runner), as it was for the PyTorch 2.15 / MKL\nbreakage. It also notes when the upstream commit moved back to an older\none, and when a long comparison is truncated.\n- **Later failures** while the issue is open: one comment with the run\nand failed-job links, without mentions.\n- **A pass** closes the issue and uploads the tested commit SHAs (this\nrepo and fvdb-core) as a small artifact, which the next failure compares\nagainst.\n- **Manual (`workflow_dispatch`) runs**, and runs that skip because\nneither repository changed since the last published run, report nothing,\nso a skip cannot close an open alert.\n\nCommit headlines and unlinked author names are defused (`@` rendered as\n`&#64;`) so they cannot mention anyone, and upstream `#N` references are\nqualified as `openvdb/fvdb-core#N` so they link to the right PR.\n\nThe workflow is meant to be copied unchanged into fvdb-core for\n`nightly-publish.yml` and `weekly-compat.yml` in a follow-up.\n\nNotes:\n- The first failure after this merges can compare only this repository's\ncommits: the fvdb-core baseline is recorded from the first passing run\nonward.\n- The `status` job needs every other job in `nightly.yml`; a job added\nlater must be added to its `needs` list too.\n\n## Test plan\n- Extracted the report scripts and ran them locally against the real\nrepositories with a `gh` shim that passes reads through and prints\nwrites: first failure (listing #392's window, including\nopenvdb/fvdb-core#901), repeat failure with an open issue, no code\nchanges, no recorded baseline, an upstream rollback, a pass closing the\nissue, and a crafted compare response with an empty login, an `@` in an\nauthor name and headline, and 3 of 300 commits shown.\n- `actionlint` (with shellcheck): only SC2016 info for intentional\nsingle-quoted Markdown backticks.\n- `zizmor --offline`: no new findings.\n- Codex review: the first pass found four issues (field splitting on\nempty logins could misattribute and inject a mention; the passing-run\nsearch could stop too early; an upstream rollback read as \"no code\nchanged\"; silent truncation over 250 commits), all fixed; the second\npass found none.\n- Not yet exercised in Actions: it only acts on scheduled runs, so the\nnext nightly after merge is the first real run (a pass, so it records\nthe baseline and closes nothing).\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\n---------\n\nSigned-off-by: Mark Harris <mharris@nvidia.com>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>",
+          "timestamp": "2026-12-17T21:49:39Z",
+          "url": "https://github.com/openvdb/fvdb-reality-capture/commit/ad0dcf6ace07e443198b9c6107e5cac327ba417f"
+        },
+        "date": 1797606805500,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "bicycle/fvdb_default - PSNR",
+            "value": 25.204,
+            "unit": "dB"
+          },
+          {
+            "name": "bicycle/fvdb_default - SSIM",
+            "value": 0.7458,
+            "unit": ""
+          },
+          {
+            "name": "bicycle/fvdb_mcmc - PSNR",
+            "value": 25.002,
+            "unit": "dB"
+          },
+          {
+            "name": "bicycle/fvdb_mcmc - SSIM",
+            "value": 0.7302,
+            "unit": ""
+          },
+          {
+            "name": "bonsai/fvdb_default - PSNR",
+            "value": 32.54,
+            "unit": "dB"
+          },
+          {
+            "name": "bonsai/fvdb_default - SSIM",
+            "value": 0.9568,
+            "unit": ""
+          },
+          {
+            "name": "bonsai/fvdb_mcmc - PSNR",
+            "value": 32.746,
+            "unit": "dB"
+          },
+          {
+            "name": "bonsai/fvdb_mcmc - SSIM",
+            "value": 0.9591,
+            "unit": ""
+          },
+          {
+            "name": "garden/fvdb_default - PSNR",
+            "value": 27.666,
+            "unit": "dB"
+          },
+          {
+            "name": "garden/fvdb_default - SSIM",
+            "value": 0.8655,
+            "unit": ""
+          },
+          {
+            "name": "garden/fvdb_mcmc - PSNR",
+            "value": 27.711,
+            "unit": "dB"
+          },
+          {
+            "name": "garden/fvdb_mcmc - SSIM",
+            "value": 0.8667,
             "unit": ""
           }
         ]
