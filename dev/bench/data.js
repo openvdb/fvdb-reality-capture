@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797606809648,
+  "lastUpdate": 1797680430548,
   "repoUrl": "https://github.com/openvdb/fvdb-reality-capture",
   "entries": {
     "fvdb-reality-capture Benchmark with pytest-benchmark": [
@@ -20854,6 +20854,133 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00021045319807292607",
             "extra": "mean: 12.642263873564435 msec\nrounds: 87"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Kushagra Shukla",
+            "username": "Kushagra481",
+            "email": "brutethelord@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f58072b48c4a724aa68cb608e8c16d5c6f7608ea",
+          "message": "Remove pycolmap<4 bound from benchmark env (#395)\n\nFixes #314\n\nRemoves the `pycolmap<4` bound added in #313, and its comment. As noted\nin the issue, this is no longer a no-op: it moves the benchmark env from\npycolmap 3.13.0 to 4.2.1.\n\n### Import check (my machine)\nEnv: `python=3.12 cuda-version=13.4 pycolmap=4.2.1 libfaiss=1.14.3` from\nconda-forge.\n\n```\nlibfaiss   1.14.3   cuda130h64f993f_401_cuda   conda-forge\npycolmap   4.2.1    cuda_134gpl_hbb81a45_411   conda-forge\n$ python -c \"import pycolmap; print(pycolmap.__version__)\"\n4.2.1\n```\n\n### What the benchmark env resolves to\n| | pycolmap | libfaiss |\n|---|---|---|\n| before | 3.13.0 `cpu_py312` | not installed |\n| after, `CONDA_OVERRIDE_CUDA=13.0` (as in nightly.yml) | 4.2.1\n`cpu_gpl` | 1.14.3 `cpu` |\n| after, `CONDA_OVERRIDE_CUDA=13.4` | 4.2.1 `cuda_134gpl` | 1.14.3\n`cuda130` |\n\nThe nightly's 13.0 override selects the CPU build, not `cuda_134gpl`.\nThe benchmarks only use pycolmap to read COLMAP models, so I left the\noverride alone.\n\n### Further checks (CPU-only Linux container, run with Claude)\n- `faiss::IndexIVFFlat`, the symbol missing in #313, resolves in both\n4.2.1 builds, and building a vocabulary index works.\n- Synthetic 14-image reconstruction: 14/14 images registered on 3.13.0\nand 4.2.1, mean reprojection error 0.2673 vs 0.2672 px.\n- `COLMAPAdapter` returns bit-identical data on 3.13.0 and 4.2.1.\nGSplat's `Parser` matches to 1e-15.\n- `scripts/generate_benchmark_env.py --check` passes.\n\n### Still needed: GPU benchmarks\nNightlies on main passed on 15 and 16 Dec, after #392. Their results\nwith pycolmap 3.13.0:\n\n| Scene | Config | PSNR 15 Dec | PSNR 16 Dec | SSIM 15 Dec | SSIM 16 Dec\n|\n|---|---|---|---|---|---|\n| bicycle | default | 25.179 | 25.156 | 0.7450 | 0.7451 |\n| bicycle | mcmc | 25.010 | 25.004 | 0.7307 | 0.7303 |\n| bonsai | default | 32.694 | 32.520 | 0.9571 | 0.9565 |\n| bonsai | mcmc | 32.802 | 32.746 | 0.9590 | 0.9588 |\n| garden | default | 27.707 | 27.725 | 0.8656 | 0.8658 |\n| garden | mcmc | 27.715 | 27.682 | 0.8669 | 0.8666 |\n\nCould a maintainer dispatch a nightly on this branch to compare against\nthese?\n\nSigned-off-by: kushagra481 <brutethelord@gmail.com>",
+          "timestamp": "2026-12-19T02:47:25Z",
+          "url": "https://github.com/openvdb/fvdb-reality-capture/commit/f58072b48c4a724aa68cb608e8c16d5c6f7608ea"
+        },
+        "date": 1797680429166,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00000664]",
+            "value": 7322.013182909788,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000009062413229934605",
+            "extra": "mean: 136.57446046861625 usec\nrounds: 6261"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00000664]",
+            "value": 920.4660043210596,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000028530745436929106",
+            "extra": "mean: 1.0864062282643507 msec\nrounds: 1012"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00000664]",
+            "value": 828.2111439465218,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000023550951017230972",
+            "extra": "mean: 1.2074215703436255 msec\nrounds: 789"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00000664]",
+            "value": 210.71722333414678,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00055741553219111",
+            "extra": "mean: 4.745696550937561 msec\nrounds: 1973"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00006640]",
+            "value": 340.9733819518705,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005362414549879613",
+            "extra": "mean: 2.932780248932021 msec\nrounds: 5849"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00006640]",
+            "value": 151.14499513205206,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006225922910792548",
+            "extra": "mean: 6.616163499997615 msec\nrounds: 172"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00006640]",
+            "value": 105.31534201262636,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006886689290866485",
+            "extra": "mean: 9.49529271699188 msec\nrounds: 106"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00006640]",
+            "value": 29.190794772929046,
+            "unit": "iter/sec",
+            "range": "stddev: 0.003869184020879478",
+            "extra": "mean: 34.257374894341005 msec\nrounds: 1874"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00016600]",
+            "value": 276.932897354338,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006338134760349361",
+            "extra": "mean: 3.610983056016243 msec\nrounds: 6373"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00016600]",
+            "value": 113.16349134153852,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00010385288211267824",
+            "extra": "mean: 8.836772249999798 msec\nrounds: 124"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00016600]",
+            "value": 80.45288018818445,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007833470292197407",
+            "extra": "mean: 12.429635802483837 msec\nrounds: 81"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00016600]",
+            "value": 22.706563339180384,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005161689937636536",
+            "extra": "mean: 44.04012994227492 msec\nrounds: 1767"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00000664]",
+            "value": 788.5594980719444,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000027154770038542616",
+            "extra": "mean: 1.2681351279707302 msec\nrounds: 844"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00006640]",
+            "value": 103.81804105545838,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0001383138586438833",
+            "extra": "mean: 9.632237228073025 msec\nrounds: 114"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00016600]",
+            "value": 81.21016474869998,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00021159402976942798",
+            "extra": "mean: 12.313729483180346 msec\nrounds: 89"
           }
         ]
       }
