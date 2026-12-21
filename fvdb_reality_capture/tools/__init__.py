@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
+from ._decay_and_prune import decay_and_prune
 from ._download_example_data import download_example_data
 from ._export_splats_to_usd import export_splats_to_usd
 from ._filter_splats import (
@@ -30,4 +31,5 @@ __all__ = [
     "filter_splats_below_scale",
     "export_splats_to_usd",
     "load_mesh",
+    "decay_and_prune",
 ]

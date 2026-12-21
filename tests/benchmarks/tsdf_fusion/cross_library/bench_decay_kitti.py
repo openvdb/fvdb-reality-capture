@@ -32,6 +32,8 @@ import torch
 from fvdb import Grid
 from kitti_loader import load_kitti_scene
 
+from fvdb_reality_capture.tools import decay_and_prune
+
 
 def integrate_chunk(g, tsdf, weights, scene, chunk_start, chunk_end, truncation, sensor_origins_gpu):
     chunk_pts = [torch.from_numpy(scene.points_per_frame[i]).cuda() for i in range(chunk_start, chunk_end)]
@@ -80,7 +82,8 @@ def run(scene, voxel_size, truncation, n_frames, chunk_frames, with_decay, decay
         )
         if with_decay:
             # Decay weights and prune the grid; tsdf rides along as an extra.
-            g, weights, [tsdf] = g.decay_and_prune(
+            g, weights, [tsdf] = decay_and_prune(
+                g,
                 weights,
                 decay_factor=decay_factor,
                 prune_threshold=prune_threshold,
