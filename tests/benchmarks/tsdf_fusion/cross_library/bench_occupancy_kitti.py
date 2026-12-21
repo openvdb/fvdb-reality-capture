@@ -38,12 +38,11 @@ from typing import Any
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kitti_loader import load_kitti_scene  # noqa: E402
 from bench_occupancy_vs_nvblox import (  # noqa: E402
     _format_scale_table,
     _run_one_config,
 )
-
+from kitti_loader import load_kitti_scene  # noqa: E402
 
 # Mai City evidence: nvblox occupancy never OOMs through 1.5 cm
 # (the table in §3.5 has a value at every voxel). So no skip rule.
@@ -51,12 +50,10 @@ from bench_occupancy_vs_nvblox import (  # noqa: E402
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--root", required=True,
-                    help="Path to KITTI root (contains dataset/sequences/...)")
+    ap.add_argument("--root", required=True, help="Path to KITTI root (contains dataset/sequences/...)")
     ap.add_argument("--sequences", nargs="+", default=["00", "02", "05"])
     ap.add_argument("--n-frames", type=int, default=100)
-    ap.add_argument("--voxel-sizes-m", type=float, nargs="+",
-                    default=[0.2, 0.1, 0.05, 0.03, 0.02, 0.015])
+    ap.add_argument("--voxel-sizes-m", type=float, nargs="+", default=[0.2, 0.1, 0.05, 0.03, 0.02, 0.015])
     ap.add_argument("--trunc-voxel-multiplier", type=float, default=3.0)
     ap.add_argument("--skip-nvblox", action="store_true")
     ap.add_argument("--json-out", type=Path, default=None)
@@ -68,11 +65,11 @@ def main() -> None:
     for seq in args.sequences:
         print(f"\n##### KITTI seq={seq!r} #####")
         scene = load_kitti_scene(
-            root_dir=args.root, sequence=seq,
+            root_dir=args.root,
+            sequence=seq,
             max_frames=args.n_frames,
         )
-        print(f"[load] done. {scene.n_frames} frames, "
-              f"{scene.total_points / 1e6:.2f} M points total")
+        print(f"[load] done. {scene.n_frames} frames, {scene.total_points / 1e6:.2f} M points total")
 
         for vs in args.voxel_sizes_m:
             r = _run_one_config(
@@ -87,15 +84,18 @@ def main() -> None:
             if args.json_out is not None:
                 args.json_out.parent.mkdir(parents=True, exist_ok=True)
                 with args.json_out.open("w") as f:
-                    json.dump({
-                        "config": {
-                            "sequences": args.sequences,
-                            "n_frames": args.n_frames,
-                            "trunc_voxel_multiplier":
-                                args.trunc_voxel_multiplier,
+                    json.dump(
+                        {
+                            "config": {
+                                "sequences": args.sequences,
+                                "n_frames": args.n_frames,
+                                "trunc_voxel_multiplier": args.trunc_voxel_multiplier,
+                            },
+                            "results": all_results,
                         },
-                        "results": all_results,
-                    }, f, indent=2)
+                        f,
+                        indent=2,
+                    )
 
     print("")
     print(_format_scale_table(all_results))

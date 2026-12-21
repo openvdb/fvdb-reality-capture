@@ -41,20 +41,20 @@ import resource
 import time
 from typing import Dict, List, Tuple
 
+import fvdb
 import numpy as np
 import open3d as o3d
 import torch
-
-import fvdb
 from fvdb import Grid, JaggedTensor
 
 try:
-    from .replica_loader import load_replica_scene, ReplicaScene
+    from .replica_loader import ReplicaScene, load_replica_scene
 except ImportError:
     # Allow running as a script from the parent dir.
     import sys as _sys
+
     _sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    from replica_loader import load_replica_scene, ReplicaScene  # type: ignore
+    from replica_loader import ReplicaScene, load_replica_scene  # type: ignore
 
 
 # ---------------------------------------------------------------------------
@@ -161,21 +161,14 @@ def make_sphere_scene(
     cams += 0.02 * rng.standard_normal(cams.shape).astype(np.float32)
 
     up_world = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-    cam_to_worlds = np.stack(
-        [_look_at(eye, sphere_center_np, up_world) for eye in cams], axis=0
-    ).astype(np.float32)
+    cam_to_worlds = np.stack([_look_at(eye, sphere_center_np, up_world) for eye in cams], axis=0).astype(np.float32)
 
     # Shared intrinsics.
     fx = fy = (W / 2.0) / math.tan(math.radians(fov_deg) / 2.0)
     K = np.array([[fx, 0, W / 2.0], [0, fy, H / 2.0], [0, 0, 1]], dtype=np.float32)
 
     depth_images = np.stack(
-        [
-            _render_sphere_depth(
-                sphere_center_np, sphere_radius, c2w, K, W, H, max_depth
-            )
-            for c2w in cam_to_worlds
-        ],
+        [_render_sphere_depth(sphere_center_np, sphere_radius, c2w, K, W, H, max_depth) for c2w in cam_to_worlds],
         axis=0,
     )
 
@@ -404,22 +397,22 @@ def integrate_open3d_cuda(
 
     K_o3d = o3c.Tensor(
         np.asarray(scene.K, dtype=np.float64),
-        o3c.float64, device=o3c.Device("CPU:0"),
+        o3c.float64,
+        device=o3c.Device("CPU:0"),
     )
 
     # Warm-up: Open3D's first CUDA invocation eats ~hundreds of ms of
     # JIT; amortize it outside the timed region so per-frame numbers
     # are steady-state.
     warm_depth = o3d.t.geometry.Image(
-        o3c.Tensor(scene.depth_images[0:1].astype(np.float32).squeeze(0),
-                   o3c.float32, o3d_device)
+        o3c.Tensor(scene.depth_images[0:1].astype(np.float32).squeeze(0), o3c.float32, o3d_device)
     )
     warm_ext = o3c.Tensor(
         np.linalg.inv(scene.cam_to_world[0]).astype(np.float64),
-        o3c.float64, device=o3c.Device("CPU:0"),
+        o3c.float64,
+        device=o3c.Device("CPU:0"),
     )
-    _ = vbg.compute_unique_block_coordinates(
-        warm_depth, K_o3d, warm_ext, depth_scale=1.0, depth_max=10.0)
+    _ = vbg.compute_unique_block_coordinates(warm_depth, K_o3d, warm_ext, depth_scale=1.0, depth_max=10.0)
     # Reset the vbg after warmup (empty it so the timed run starts
     # from the same state as fvdb: no pre-allocated data).
     vbg = o3d.t.geometry.VoxelBlockGrid(
@@ -441,14 +434,11 @@ def integrate_open3d_cuda(
     # timed region.)
     depth_staging = []
     for i in range(N):
-        d = o3c.Tensor(scene.depth_images[i].astype(np.float32),
-                       o3c.float32, o3d_device)
+        d = o3c.Tensor(scene.depth_images[i].astype(np.float32), o3c.float32, o3d_device)
         depth_staging.append(o3d.t.geometry.Image(d))
 
     extrinsic_staging = [
-        o3c.Tensor(extrinsics[i].astype(np.float64),
-                   o3c.float64, device=o3c.Device("CPU:0"))
-        for i in range(N)
+        o3c.Tensor(extrinsics[i].astype(np.float64), o3c.float64, device=o3c.Device("CPU:0")) for i in range(N)
     ]
 
     o3c.cuda.synchronize()
@@ -457,13 +447,20 @@ def integrate_open3d_cuda(
         depth_i = depth_staging[i]
         ext_i = extrinsic_staging[i]
         frustum = vbg.compute_unique_block_coordinates(
-            depth_i, K_o3d, ext_i,
-            depth_scale=1.0, depth_max=10.0,
+            depth_i,
+            K_o3d,
+            ext_i,
+            depth_scale=1.0,
+            depth_max=10.0,
             trunc_voxel_multiplier=trunc_mul,
         )
         vbg.integrate(
-            frustum, depth_i, K_o3d, ext_i,
-            depth_scale=1.0, depth_max=10.0,
+            frustum,
+            depth_i,
+            K_o3d,
+            ext_i,
+            depth_scale=1.0,
+            depth_max=10.0,
             trunc_voxel_multiplier=trunc_mul,
         )
     o3c.cuda.synchronize()
@@ -517,7 +514,8 @@ def integrate_open3d(
     W = scene.depth_images.shape[2]
     H = scene.depth_images.shape[1]
     intrinsics = o3d.camera.PinholeCameraIntrinsic(
-        W, H,
+        W,
+        H,
         fx=float(scene.K[0, 0]),
         fy=float(scene.K[1, 1]),
         cx=float(scene.K[0, 2]),
@@ -528,9 +526,7 @@ def integrate_open3d(
     for f in range(scene.depth_images.shape[0]):
         depth = o3d.geometry.Image(scene.depth_images[f])
         # Dummy colour so the RGBDImage constructor is happy.
-        dummy_color = o3d.geometry.Image(
-            np.zeros((H, W, 3), dtype=np.uint8)
-        )
+        dummy_color = o3d.geometry.Image(np.zeros((H, W, 3), dtype=np.uint8))
         # `depth_trunc` is the "beyond this range, treat as no measurement"
         # cap — not the TSDF truncation-band width. Set it well past our
         # scene extent so no pixels are silently dropped (fvdb's
@@ -572,9 +568,7 @@ def integrate_open3d(
 # ---------------------------------------------------------------------------
 
 
-def _sample_sphere_surface(
-    n_points: int, center: np.ndarray, radius: float, rng: np.random.Generator
-) -> np.ndarray:
+def _sample_sphere_surface(n_points: int, center: np.ndarray, radius: float, rng: np.random.Generator) -> np.ndarray:
     """Uniform-area sample n_points on a sphere surface."""
     phi = rng.uniform(0, 2 * math.pi, n_points)
     cos_theta = rng.uniform(-1, 1, n_points)
@@ -591,9 +585,7 @@ def _sample_sphere_surface(
     return pts
 
 
-def _chunked_nn_distances(
-    points_a: torch.Tensor, points_b: torch.Tensor, chunk: int = 4096
-) -> torch.Tensor:
+def _chunked_nn_distances(points_a: torch.Tensor, points_b: torch.Tensor, chunk: int = 4096) -> torch.Tensor:
     """For each point in `points_a`, return min L2 distance to `points_b`.
 
     Chunked to avoid an `|A|*|B|` pairwise matrix blowing up memory on
@@ -753,9 +745,9 @@ def main() -> None:
         type=int,
         default=1,
         help="Replica scene: spatially downsample depth by this factor (1200/680 "
-             "-> 600/340 at 2, 300/170 at 4). Intrinsics are scaled accordingly. "
-             "Useful for avoiding OOM in fvdb's one-shot topology build at high "
-             "frame counts (the N-frames union ingests frames*H*W points).",
+        "-> 600/340 at 2, 300/170 at 4). Intrinsics are scaled accordingly. "
+        "Useful for avoiding OOM in fvdb's one-shot topology build at high "
+        "frame counts (the N-frames union ingests frames*H*W points).",
     )
     # Reconstruction config.
     p.add_argument("--voxel-size", type=float, default=0.02)
@@ -773,8 +765,7 @@ def main() -> None:
         "--json-out",
         type=str,
         default=None,
-        help="If set, also dump the results table as JSON to this path (for "
-             "the multi-scene suite runner).",
+        help="If set, also dump the results table as JSON to this path (for the multi-scene suite runner).",
     )
     # fvdb grid init strategy. Default auto: dense bounding-box for
     # synthetic (small, matches the smoke), empty 1x1x1 for Replica
@@ -784,7 +775,7 @@ def main() -> None:
         choices=("auto", "empty", "dense"),
         default="auto",
         help="fvdb initial grid: auto (empty for --scene, dense for synthetic), "
-             "empty (1x1x1, union grows), or dense (auto-bbox from scene).",
+        "empty (1x1x1, union grows), or dense (auto-bbox from scene).",
     )
     args = p.parse_args()
 
@@ -792,9 +783,7 @@ def main() -> None:
         args.f_score_tau = args.voxel_size
 
     if args.scene:
-        scene = load_replica_scene(
-            args.scene, max_frames=args.max_frames, stride=args.stride
-        )
+        scene = load_replica_scene(args.scene, max_frames=args.max_frames, stride=args.stride)
         if args.depth_downsample > 1:
             # Spatially stride the depth + rescale intrinsics so the
             # world-space rays are identical (just sampled sparsely).
@@ -833,10 +822,7 @@ def main() -> None:
     # Shadow the n_frames var used below — both synthetic and Replica
     # paths set `n_frames_eff` above.
     args.n_frames = n_frames_eff
-    print(
-        f"config: voxel_size={args.voxel_size}, truncation={args.truncation}, "
-        f"f_score_tau={args.f_score_tau}"
-    )
+    print(f"config: voxel_size={args.voxel_size}, truncation={args.truncation}, f_score_tau={args.f_score_tau}")
 
     # Warmup: run a tiny synthetic scene through each path first to prime
     # the CUDA kernel cache (first MC invocation otherwise eats ~70 ms of
@@ -847,15 +833,14 @@ def main() -> None:
     # even starts. Metadata (voxel_size, origin) still warms the kernel
     # cache from the tiny scene's first integrate call.
     if not args.skip_per_frame:
-        _ = integrate_fvdb(tiny_scene, args.voxel_size, args.truncation,
-                           device=args.device, mode="per_frame",
-                           start_empty=True)
-    _ = integrate_fvdb(tiny_scene, args.voxel_size, args.truncation,
-                       device=args.device, mode="frames",
-                       start_empty=True)
+        _ = integrate_fvdb(
+            tiny_scene, args.voxel_size, args.truncation, device=args.device, mode="per_frame", start_empty=True
+        )
+    _ = integrate_fvdb(
+        tiny_scene, args.voxel_size, args.truncation, device=args.device, mode="frames", start_empty=True
+    )
     _ = integrate_open3d(tiny_scene, args.voxel_size, args.truncation)
-    _ = integrate_open3d_cuda(tiny_scene, args.voxel_size, args.truncation,
-                              device=args.device)
+    _ = integrate_open3d_cuda(tiny_scene, args.voxel_size, args.truncation, device=args.device)
 
     # grid_extent=None auto-estimates from scene sensor + depth for
     # synthetic; 1.5 keeps the 1.5-m hand-tuned bounding box the smoke
@@ -873,31 +858,47 @@ def main() -> None:
     fvdb_per_frame: RunResult | None = None
     if not args.skip_per_frame:
         fvdb_per_frame = integrate_fvdb(
-            scene, args.voxel_size, args.truncation,
-            device=args.device, mode="per_frame", grid_extent=real_grid_extent,
+            scene,
+            args.voxel_size,
+            args.truncation,
+            device=args.device,
+            mode="per_frame",
+            grid_extent=real_grid_extent,
             start_empty=start_empty,
         )
     fvdb_frames = integrate_fvdb(
-        scene, args.voxel_size, args.truncation,
-        device=args.device, mode="frames", grid_extent=real_grid_extent,
+        scene,
+        args.voxel_size,
+        args.truncation,
+        device=args.device,
+        mode="frames",
+        grid_extent=real_grid_extent,
         start_empty=start_empty,
     )
     open3d_result = integrate_open3d(scene, args.voxel_size, args.truncation)
     open3d_cuda_result = integrate_open3d_cuda(
-        scene, args.voxel_size, args.truncation, device=args.device,
+        scene,
+        args.voxel_size,
+        args.truncation,
+        device=args.device,
     )
 
     def _quality(mesh_verts: np.ndarray) -> Dict[str, float]:
         if args.gt_mesh:
             return mesh_quality_vs_gt_mesh(
-                mesh_verts, args.gt_mesh,
-                f_score_tau=args.f_score_tau, device=args.device,
+                mesh_verts,
+                args.gt_mesh,
+                f_score_tau=args.f_score_tau,
+                device=args.device,
             )
         if args.scene:
             # Replica scene without a GT mesh: skip quality.
             return {}
         return mesh_quality_vs_gt(
-            mesh_verts, scene, f_score_tau=args.f_score_tau, device=args.device,
+            mesh_verts,
+            scene,
+            f_score_tau=args.f_score_tau,
+            device=args.device,
         )
 
     fvdb_pf_q = _quality(fvdb_per_frame.mesh_verts) if fvdb_per_frame else {}
@@ -914,72 +915,90 @@ def main() -> None:
     print(row("metric", "fvdb/per_frame", "fvdb/frames", "open3d(CPU)", "open3d(CUDA)"))
     print("|" + "-" * 28 + "|" + ("-" * 16 + ":|") * 4)
     print(row("device", args.device, args.device, "cpu", args.device))
-    print(row(
-        "integrate ms/frame",
-        f"{fvdb_per_frame.integrate_s * 1000 / args.n_frames:.2f}" if fvdb_per_frame else "-",
-        f"{fvdb_frames.integrate_s * 1000 / args.n_frames:.2f}",
-        f"{open3d_result.integrate_s * 1000 / args.n_frames:.2f}",
-        f"{open3d_cuda_result.integrate_s * 1000 / args.n_frames:.2f}",
-    ))
-    print(row(
-        "integrate total (ms)",
-        f"{fvdb_per_frame.integrate_s * 1000:.1f}" if fvdb_per_frame else "-",
-        f"{fvdb_frames.integrate_s * 1000:.1f}",
-        f"{open3d_result.integrate_s * 1000:.1f}",
-        f"{open3d_cuda_result.integrate_s * 1000:.1f}",
-    ))
-    print(row(
-        "mesh extract (ms)",
-        f"{fvdb_per_frame.mesh_extract_s * 1000:.1f}" if fvdb_per_frame else "-",
-        f"{fvdb_frames.mesh_extract_s * 1000:.1f}",
-        f"{open3d_result.mesh_extract_s * 1000:.1f}",
-        f"{open3d_cuda_result.mesh_extract_s * 1000:.1f}",
-    ))
-    print(row(
-        "mesh verts",
-        str(fvdb_per_frame.mesh_V) if fvdb_per_frame else "-",
-        str(fvdb_frames.mesh_V),
-        str(open3d_result.mesh_V),
-        str(open3d_cuda_result.mesh_V),
-    ))
-    print(row(
-        "mesh tris",
-        str(fvdb_per_frame.mesh_F) if fvdb_per_frame else "-",
-        str(fvdb_frames.mesh_F),
-        str(open3d_result.mesh_F),
-        str(open3d_cuda_result.mesh_F),
-    ))
-    print(row(
-        "peak GPU MB (torch)",
-        f"{fvdb_per_frame.peak_gpu_mb:.1f}" if fvdb_per_frame else "-",
-        f"{fvdb_frames.peak_gpu_mb:.1f}",
-        "-",
-        # torch tracker does NOT see Open3D's cudaMalloc allocations;
-        # paper should measure via nvidia-smi before/after for this column.
-        "(n/a via torch)",
-    ))
-    print(row(
-        "peak host MB (delta)",
-        f"{fvdb_per_frame.peak_host_mb:.1f}" if fvdb_per_frame else "-",
-        f"{fvdb_frames.peak_host_mb:.1f}",
-        f"{open3d_result.peak_host_mb:.1f}",
-        f"{open3d_cuda_result.peak_host_mb:.1f}",
-    ))
+    print(
+        row(
+            "integrate ms/frame",
+            f"{fvdb_per_frame.integrate_s * 1000 / args.n_frames:.2f}" if fvdb_per_frame else "-",
+            f"{fvdb_frames.integrate_s * 1000 / args.n_frames:.2f}",
+            f"{open3d_result.integrate_s * 1000 / args.n_frames:.2f}",
+            f"{open3d_cuda_result.integrate_s * 1000 / args.n_frames:.2f}",
+        )
+    )
+    print(
+        row(
+            "integrate total (ms)",
+            f"{fvdb_per_frame.integrate_s * 1000:.1f}" if fvdb_per_frame else "-",
+            f"{fvdb_frames.integrate_s * 1000:.1f}",
+            f"{open3d_result.integrate_s * 1000:.1f}",
+            f"{open3d_cuda_result.integrate_s * 1000:.1f}",
+        )
+    )
+    print(
+        row(
+            "mesh extract (ms)",
+            f"{fvdb_per_frame.mesh_extract_s * 1000:.1f}" if fvdb_per_frame else "-",
+            f"{fvdb_frames.mesh_extract_s * 1000:.1f}",
+            f"{open3d_result.mesh_extract_s * 1000:.1f}",
+            f"{open3d_cuda_result.mesh_extract_s * 1000:.1f}",
+        )
+    )
+    print(
+        row(
+            "mesh verts",
+            str(fvdb_per_frame.mesh_V) if fvdb_per_frame else "-",
+            str(fvdb_frames.mesh_V),
+            str(open3d_result.mesh_V),
+            str(open3d_cuda_result.mesh_V),
+        )
+    )
+    print(
+        row(
+            "mesh tris",
+            str(fvdb_per_frame.mesh_F) if fvdb_per_frame else "-",
+            str(fvdb_frames.mesh_F),
+            str(open3d_result.mesh_F),
+            str(open3d_cuda_result.mesh_F),
+        )
+    )
+    print(
+        row(
+            "peak GPU MB (torch)",
+            f"{fvdb_per_frame.peak_gpu_mb:.1f}" if fvdb_per_frame else "-",
+            f"{fvdb_frames.peak_gpu_mb:.1f}",
+            "-",
+            # torch tracker does NOT see Open3D's cudaMalloc allocations;
+            # paper should measure via nvidia-smi before/after for this column.
+            "(n/a via torch)",
+        )
+    )
+    print(
+        row(
+            "peak host MB (delta)",
+            f"{fvdb_per_frame.peak_host_mb:.1f}" if fvdb_per_frame else "-",
+            f"{fvdb_frames.peak_host_mb:.1f}",
+            f"{open3d_result.peak_host_mb:.1f}",
+            f"{open3d_cuda_result.peak_host_mb:.1f}",
+        )
+    )
     if fvdb_fr_q:  # quality metrics available
-        print(row(
-            f"F-score @ tau={args.f_score_tau:g}",
-            f"{fvdb_pf_q.get('f_score', 0):.4f}" if fvdb_pf_q else "-",
-            f"{fvdb_fr_q.get('f_score', 0):.4f}",
-            f"{open3d_q.get('f_score', 0):.4f}",
-            f"{open3d_cuda_q.get('f_score', 0):.4f}",
-        ))
-        print(row(
-            "Chamfer-L1 (m)",
-            f"{fvdb_pf_q.get('chamfer_l1', float('nan')):.4f}" if fvdb_pf_q else "-",
-            f"{fvdb_fr_q.get('chamfer_l1', float('nan')):.4f}",
-            f"{open3d_q.get('chamfer_l1', float('nan')):.4f}",
-            f"{open3d_cuda_q.get('chamfer_l1', float('nan')):.4f}",
-        ))
+        print(
+            row(
+                f"F-score @ tau={args.f_score_tau:g}",
+                f"{fvdb_pf_q.get('f_score', 0):.4f}" if fvdb_pf_q else "-",
+                f"{fvdb_fr_q.get('f_score', 0):.4f}",
+                f"{open3d_q.get('f_score', 0):.4f}",
+                f"{open3d_cuda_q.get('f_score', 0):.4f}",
+            )
+        )
+        print(
+            row(
+                "Chamfer-L1 (m)",
+                f"{fvdb_pf_q.get('chamfer_l1', float('nan')):.4f}" if fvdb_pf_q else "-",
+                f"{fvdb_fr_q.get('chamfer_l1', float('nan')):.4f}",
+                f"{open3d_q.get('chamfer_l1', float('nan')):.4f}",
+                f"{open3d_cuda_q.get('chamfer_l1', float('nan')):.4f}",
+            )
+        )
     else:
         print(row("quality vs GT", "(skipped — pass --gt-mesh to enable)", "", "", ""))
 
@@ -993,13 +1012,11 @@ def main() -> None:
             f"fvdb/frames vs fvdb/per_frame: {per_frame_ms / frames_ms:.2f}x faster  "
             f"({per_frame_ms:.1f} -> {frames_ms:.1f} ms/frame)"
         )
+
     def _ratio_str(ref_ms, label):
         ratio = frames_ms / ref_ms
         relation = "slower" if ratio >= 1 else "faster"
-        return (
-            f"fvdb/frames vs {label}: {ratio:.2f}x {relation}  "
-            f"({ref_ms:.2f} vs {frames_ms:.2f} ms/frame)"
-        )
+        return f"fvdb/frames vs {label}: {ratio:.2f}x {relation}  ({ref_ms:.2f} vs {frames_ms:.2f} ms/frame)"
 
     print(_ratio_str(open3d_ms, "open3d(CPU) "))
     open3d_cuda_ms = open3d_cuda_result.integrate_s * 1000 / args.n_frames

@@ -41,6 +41,7 @@ Usage:
 from __future__ import annotations
 
 import os
+
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
 import argparse
@@ -58,9 +59,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mai_city_loader import load_mai_city_scene  # noqa: E402
 
 
-def run_fvdb(scene, voxel_size: float, truncation: float,
-             carve_free_space: bool = True,
-             batched: bool = True) -> Dict[str, Any]:
+def run_fvdb(
+    scene, voxel_size: float, truncation: float, carve_free_space: bool = True, batched: bool = True
+) -> Dict[str, Any]:
     """Run fvdb's LiDAR TSDF on a Mai City sweep sequence.
 
     Two paths:
@@ -77,6 +78,7 @@ def run_fvdb(scene, voxel_size: float, truncation: float,
         an ablation baseline to quantify the Python-dispatch overhead.
     """
     from fvdb import Grid
+
     torch.cuda.empty_cache()
     gc.collect()
 
@@ -86,8 +88,11 @@ def run_fvdb(scene, voxel_size: float, truncation: float,
     # GridBatch (there's an "empty grid handle" runtime check in the
     # C++ path). 10^3 voxels at any origin costs essentially nothing.
     g = Grid.from_dense(
-        dense_dims=[10, 10, 10], ijk_min=[-5, -5, -5],
-        voxel_size=voxel_size, origin=[0, 0, 0], device="cuda",
+        dense_dims=[10, 10, 10],
+        ijk_min=[-5, -5, -5],
+        voxel_size=voxel_size,
+        origin=[0, 0, 0],
+        device="cuda",
     )
     tsdf = torch.zeros(g.num_voxels, device="cuda", dtype=torch.float32)
     weights = torch.zeros(g.num_voxels, device="cuda", dtype=torch.float32)
@@ -98,16 +103,21 @@ def run_fvdb(scene, voxel_size: float, truncation: float,
         origin = torch.from_numpy(scene.sensor_origins[i]).cuda()
         g, tsdf, weights = g.integrate_tsdf_from_points(
             truncation_distance=truncation,
-            points=pts, sensor_origin=origin,
-            tsdf=tsdf, weights=weights,
+            points=pts,
+            sensor_origin=origin,
+            tsdf=tsdf,
+            weights=weights,
             carve_free_space=carve_free_space,
         )
     torch.cuda.synchronize()
 
     # Fresh state for timed run.
     g = Grid.from_dense(
-        dense_dims=[10, 10, 10], ijk_min=[-5, -5, -5],
-        voxel_size=voxel_size, origin=[0, 0, 0], device="cuda",
+        dense_dims=[10, 10, 10],
+        ijk_min=[-5, -5, -5],
+        voxel_size=voxel_size,
+        origin=[0, 0, 0],
+        device="cuda",
     )
     tsdf = torch.zeros(g.num_voxels, device="cuda", dtype=torch.float32)
     weights = torch.zeros(g.num_voxels, device="cuda", dtype=torch.float32)
@@ -122,9 +132,7 @@ def run_fvdb(scene, voxel_size: float, truncation: float,
             # it with the integrate kernels anyway. We measure the
             # integrate-only cost for a fair comparison against
             # `fvdb_per_frame`.
-            pts_per_frame = [
-                torch.from_numpy(p).cuda() for p in scene.points_per_frame
-            ]
+            pts_per_frame = [torch.from_numpy(p).cuda() for p in scene.points_per_frame]
             origins = torch.from_numpy(scene.sensor_origins).cuda()
             torch.cuda.synchronize()
             t0 = time.perf_counter()
@@ -132,7 +140,8 @@ def run_fvdb(scene, voxel_size: float, truncation: float,
                 truncation_distance=truncation,
                 points_per_frame=pts_per_frame,
                 sensor_origins=origins,
-                tsdf=tsdf, weights=weights,
+                tsdf=tsdf,
+                weights=weights,
                 carve_free_space=carve_free_space,
             )
             torch.cuda.synchronize()
@@ -141,9 +150,7 @@ def run_fvdb(scene, voxel_size: float, truncation: float,
             # also pre-load all points outside the timing window --
             # otherwise the per-frame path would get "credit" for the
             # H->D copy being interleaved with compute.
-            pts_per_frame_cu = [
-                torch.from_numpy(p).cuda() for p in scene.points_per_frame
-            ]
+            pts_per_frame_cu = [torch.from_numpy(p).cuda() for p in scene.points_per_frame]
             origins = torch.from_numpy(scene.sensor_origins).cuda()
             torch.cuda.synchronize()
             t0 = time.perf_counter()
@@ -152,16 +159,15 @@ def run_fvdb(scene, voxel_size: float, truncation: float,
                     truncation_distance=truncation,
                     points=pts_per_frame_cu[i],
                     sensor_origin=origins[i],
-                    tsdf=tsdf, weights=weights,
+                    tsdf=tsdf,
+                    weights=weights,
                     carve_free_space=carve_free_space,
                 )
             torch.cuda.synchronize()
     except torch.cuda.OutOfMemoryError as e:
-        return {"system": "fvdb", "ok": False,
-                "failure": f"OOM: {str(e).splitlines()[0][:100]}"}
+        return {"system": "fvdb", "ok": False, "failure": f"OOM: {str(e).splitlines()[0][:100]}"}
     except RuntimeError as e:
-        return {"system": "fvdb", "ok": False,
-                "failure": f"runtime: {str(e).splitlines()[0][:140]}"}
+        return {"system": "fvdb", "ok": False, "failure": f"runtime: {str(e).splitlines()[0][:140]}"}
 
     ms_per_f = (time.perf_counter() - t0) * 1000 / N
     peak_gb = torch.cuda.max_memory_allocated() / 1e9
@@ -175,11 +181,16 @@ def run_fvdb(scene, voxel_size: float, truncation: float,
     }
 
 
-def run_nvblox(scene, voxel_size: float, truncation: float,
-               nvblox_env_python: str = "/home/fwilliams/bin/miniconda3/envs/nvblox/bin/python",
-               num_azimuth: int = 1800, num_elevation: int = 64,
-               vertical_fov_rad: float = 0.4712,  # ~27 deg for HDL-64
-               **_ignored) -> Dict[str, Any]:
+def run_nvblox(
+    scene,
+    voxel_size: float,
+    truncation: float,
+    nvblox_env_python: str = "/home/fwilliams/bin/miniconda3/envs/nvblox/bin/python",
+    num_azimuth: int = 1800,
+    num_elevation: int = 64,
+    vertical_fov_rad: float = 0.4712,  # ~27 deg for HDL-64
+    **_ignored,
+) -> Dict[str, Any]:
     """Run NVIDIA nvblox's LiDAR TSDF integrator on a Mai City sweep
     sequence by spawning a subprocess into the `nvblox` conda env.
 
@@ -196,16 +207,16 @@ def run_nvblox(scene, voxel_size: float, truncation: float,
     Mai City points -> sensor frame -> range image internally. We
     use HDL-64 defaults matching the Mai City dataset.
     """
-    import os, subprocess, tempfile
+    import os
+    import subprocess
+    import tempfile
 
     if not os.path.exists(nvblox_env_python):
-        return {"system": "nvblox", "ok": False,
-                "failure": f"nvblox env python not found: {nvblox_env_python}"}
+        return {"system": "nvblox", "ok": False, "failure": f"nvblox env python not found: {nvblox_env_python}"}
 
     runner = str(Path(__file__).resolve().parent / "nvblox_runner.py")
     if not os.path.exists(runner):
-        return {"system": "nvblox", "ok": False,
-                "failure": f"nvblox_runner.py missing: {runner}"}
+        return {"system": "nvblox", "ok": False, "failure": f"nvblox_runner.py missing: {runner}"}
 
     # Stash points + poses into an npz so the subprocess can load
     # them zero-copy (JSON-encoding N x ~100k points is too slow).
@@ -245,19 +256,21 @@ def run_nvblox(scene, voxel_size: float, truncation: float,
         env["CUDA_VISIBLE_DEVICES"] = env.get("CUDA_VISIBLE_DEVICES", "1")
         try:
             proc = subprocess.run(
-                [nvblox_env_python, runner, "--spec", spec_path,
-                 "--output", out_path],
-                env=env, capture_output=True, text=True,
+                [nvblox_env_python, runner, "--spec", spec_path, "--output", out_path],
+                env=env,
+                capture_output=True,
+                text=True,
                 timeout=3600,  # 1h cap; way above expected runtime
             )
         except subprocess.TimeoutExpired as e:
-            return {"system": "nvblox", "ok": False,
-                    "failure": f"subprocess timeout: {e}"}
+            return {"system": "nvblox", "ok": False, "failure": f"subprocess timeout: {e}"}
 
         if not os.path.exists(out_path):
-            return {"system": "nvblox", "ok": False,
-                    "failure": f"nvblox runner did not produce output. "
-                               f"stderr tail: {proc.stderr[-500:]!r}"}
+            return {
+                "system": "nvblox",
+                "ok": False,
+                "failure": f"nvblox runner did not produce output. stderr tail: {proc.stderr[-500:]!r}",
+            }
         with open(out_path, "r") as f:
             result = json.load(f)
 
@@ -273,16 +286,18 @@ def run_nvblox(scene, voxel_size: float, truncation: float,
     result["system"] = "nvblox"
     if not result.get("ok"):
         # Surface a short failure string to the driver's print loop.
-        return {"system": "nvblox", "ok": False,
-                "failure": result.get("failure", "unknown") +
-                           (f" (stderr tail: {proc.stderr[-300:]!r})"
-                            if proc.stderr else "")}
+        return {
+            "system": "nvblox",
+            "ok": False,
+            "failure": result.get("failure", "unknown")
+            + (f" (stderr tail: {proc.stderr[-300:]!r})" if proc.stderr else ""),
+        }
     return result
 
 
-def run_vdbfusion(scene, voxel_size: float, truncation: float,
-                  carve_free_space: bool = True,
-                  **_ignored) -> Dict[str, Any]:
+def run_vdbfusion(
+    scene, voxel_size: float, truncation: float, carve_free_space: bool = True, **_ignored
+) -> Dict[str, Any]:
     """Run PRBonn VDBFusion CPU TSDF integrator (multi-threaded OpenVDB).
 
     VDBFusion's API: construct a `VDBVolume(voxel_size, sdf_trunc,
@@ -303,16 +318,19 @@ def run_vdbfusion(scene, voxel_size: float, truncation: float,
         import vdbfusion
     except ImportError as e:
         return {
-            "system": "vdbfusion", "ok": False,
+            "system": "vdbfusion",
+            "ok": False,
             "failure": f"vdbfusion not installed: {e}",
         }
     import gc
+
     gc.collect()
 
     # Warmup on first two frames so the OpenVDB thread pool + grid
     # allocator are hot (matches the fvdb harness's 2-frame warmup).
     vol = vdbfusion.VDBVolume(
-        voxel_size=voxel_size, sdf_trunc=truncation,
+        voxel_size=voxel_size,
+        sdf_trunc=truncation,
         space_carving=carve_free_space,
     )
     for i in range(min(2, scene.n_frames)):
@@ -325,7 +343,8 @@ def run_vdbfusion(scene, voxel_size: float, truncation: float,
 
     # Fresh instance for the timed run.
     vol = vdbfusion.VDBVolume(
-        voxel_size=voxel_size, sdf_trunc=truncation,
+        voxel_size=voxel_size,
+        sdf_trunc=truncation,
         space_carving=carve_free_space,
     )
     # CPU workload — use wall-clock via perf_counter. We don't have
@@ -333,6 +352,7 @@ def run_vdbfusion(scene, voxel_size: float, truncation: float,
     # `resource` instead so the comparison table has *some* memory
     # number for both sides.
     import resource
+
     base_rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
     t0 = time.perf_counter()
@@ -343,8 +363,7 @@ def run_vdbfusion(scene, voxel_size: float, truncation: float,
                 scene.sensor_origins[i].astype(np.float64, copy=False),
             )
     except Exception as e:  # noqa: BLE001
-        return {"system": "vdbfusion", "ok": False,
-                "failure": f"runtime: {str(e).splitlines()[0][:140]}"}
+        return {"system": "vdbfusion", "ok": False, "failure": f"runtime: {str(e).splitlines()[0][:140]}"}
     wall_s = time.perf_counter() - t0
     ms_per_f = wall_s * 1000 / scene.n_frames
 
@@ -363,7 +382,8 @@ def run_vdbfusion(scene, voxel_size: float, truncation: float,
 
     peak_rss_kb = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
     return {
-        "system": "vdbfusion", "ok": True,
+        "system": "vdbfusion",
+        "ok": True,
         "ms_per_f": ms_per_f,
         "wall_s": wall_s,
         # CPU RSS delta in "GB" so the column visually lines up with
@@ -380,51 +400,52 @@ def run_vdbfusion(scene, voxel_size: float, truncation: float,
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--root", required=True,
-                   help="path to extracted mai_city/ (the dir containing bin/)")
-    p.add_argument("--sequence", default="00",
-                   help="Mai City sequence: 00 (700m drive), 01, or 02")
-    p.add_argument("--n-frames", type=int, default=700,
-                   help="frame cap (0 or negative uses all frames)")
-    p.add_argument("--voxel-sizes", nargs="+", type=float,
-                   default=[0.2, 0.1, 0.05],
-                   help="voxel sizes in metres. Outdoor LiDAR TSDF "
-                        "defaults: 20 cm (fast), 10 cm (balanced), "
-                        "5 cm (detailed).")
+    p.add_argument("--root", required=True, help="path to extracted mai_city/ (the dir containing bin/)")
+    p.add_argument("--sequence", default="00", help="Mai City sequence: 00 (700m drive), 01, or 02")
+    p.add_argument("--n-frames", type=int, default=700, help="frame cap (0 or negative uses all frames)")
+    p.add_argument(
+        "--voxel-sizes",
+        nargs="+",
+        type=float,
+        default=[0.2, 0.1, 0.05],
+        help="voxel sizes in metres. Outdoor LiDAR TSDF defaults: 20 cm (fast), 10 cm (balanced), 5 cm (detailed).",
+    )
     p.add_argument("--truncation-multiplier", type=float, default=3.0)
-    p.add_argument("--carve-free-space", action="store_true", default=True,
-                   help="VDBFusion-compatible free-space carving. Default on.")
-    p.add_argument("--no-carve-free-space", dest="carve_free_space",
-                   action="store_false")
-    p.add_argument("--systems", nargs="+",
-                   default=["fvdb", "vdbfusion"],
-                   choices=["fvdb", "fvdb_per_frame", "vdbfusion", "nvblox"])
+    p.add_argument(
+        "--carve-free-space",
+        action="store_true",
+        default=True,
+        help="VDBFusion-compatible free-space carving. Default on.",
+    )
+    p.add_argument("--no-carve-free-space", dest="carve_free_space", action="store_false")
+    p.add_argument(
+        "--systems", nargs="+", default=["fvdb", "vdbfusion"], choices=["fvdb", "fvdb_per_frame", "vdbfusion", "nvblox"]
+    )
     p.add_argument("--json-out", type=str, default=None)
     args = p.parse_args()
 
     max_frames = None if args.n_frames <= 0 else args.n_frames
     scene = load_mai_city_scene(
-        args.root, sequence=args.sequence, max_frames=max_frames,
+        args.root,
+        sequence=args.sequence,
+        max_frames=max_frames,
     )
-    traj_len = float(np.linalg.norm(
-        np.diff(scene.sensor_origins, axis=0), axis=1).sum())
-    print(f"Loaded Mai City seq={args.sequence!r}: "
-          f"{scene.n_frames} frames, {scene.total_points:,} total points, "
-          f"trajectory length {traj_len:.1f} m")
+    traj_len = float(np.linalg.norm(np.diff(scene.sensor_origins, axis=0), axis=1).sum())
+    print(
+        f"Loaded Mai City seq={args.sequence!r}: "
+        f"{scene.n_frames} frames, {scene.total_points:,} total points, "
+        f"trajectory length {traj_len:.1f} m"
+    )
 
     results: List[Dict[str, Any]] = []
     for vs in args.voxel_sizes:
         trunc = vs * args.truncation_multiplier
-        print(f"\n=== voxel_size={vs*100:.1f}cm  trunc={trunc*100:.1f}cm ===")
+        print(f"\n=== voxel_size={vs * 100:.1f}cm  trunc={trunc * 100:.1f}cm ===")
         for system in args.systems:
             if system == "fvdb":
-                r = run_fvdb(scene, vs, trunc,
-                             carve_free_space=args.carve_free_space,
-                             batched=True)
+                r = run_fvdb(scene, vs, trunc, carve_free_space=args.carve_free_space, batched=True)
             elif system == "fvdb_per_frame":
-                r = run_fvdb(scene, vs, trunc,
-                             carve_free_space=args.carve_free_space,
-                             batched=False)
+                r = run_fvdb(scene, vs, trunc, carve_free_space=args.carve_free_space, batched=False)
             elif system == "vdbfusion":
                 r = run_vdbfusion(scene, vs, trunc)
             elif system == "nvblox":
@@ -434,15 +455,13 @@ def main() -> None:
             r["voxel_size"] = vs
             results.append(r)
             if r.get("ok"):
-                extra = (f"  peak={r.get('peak_gb', 0):.2f} GB  "
-                         f"voxels={r.get('n_voxels', 0):,}")
+                extra = f"  peak={r.get('peak_gb', 0):.2f} GB  voxels={r.get('n_voxels', 0):,}"
                 print(f"  {system:15s} OK  {r['ms_per_f']:7.2f} ms/f{extra}")
             else:
-                print(f"  {system:15s} FAIL  {r.get('failure','?')[:140]}")
+                print(f"  {system:15s} FAIL  {r.get('failure', '?')[:140]}")
         if args.json_out:
             with open(args.json_out, "w") as f:
-                json.dump({"results": results, "args": vars(args)},
-                          f, indent=2)
+                json.dump({"results": results, "args": vars(args)}, f, indent=2)
 
 
 if __name__ == "__main__":

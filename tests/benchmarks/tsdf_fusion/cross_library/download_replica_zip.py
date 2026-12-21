@@ -44,12 +44,17 @@ from download_kitti import (  # noqa: E402
     download_resumable_parallel,
 )
 
-
 REPLICA_ZIP_URL = "https://cvg-data.inf.ethz.ch/nice-slam/data/Replica.zip"
-REPLICA_ZIP_SIZE_BYTES = 12_442_855_671   # ~12.44 GB
+REPLICA_ZIP_SIZE_BYTES = 12_442_855_671  # ~12.44 GB
 REPLICA_SCENES = (
-    "office0", "office1", "office2", "office3", "office4",
-    "room0", "room1", "room2",
+    "office0",
+    "office1",
+    "office2",
+    "office3",
+    "office4",
+    "room0",
+    "room1",
+    "room2",
 )
 
 
@@ -58,20 +63,25 @@ def main() -> None:
     default_dest = here.parent / "data" / "Replica.zip"
     default_extract_to = here.parent / "data" / "Replica"
 
-    ap = argparse.ArgumentParser(description=__doc__,
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--dest", type=Path, default=default_dest,
-                    help=f"output path for the .zip (default: {default_dest})")
-    ap.add_argument("--streams", type=int, default=32,
-                    help="parallel HTTP Range streams (default: 32)")
-    ap.add_argument("--max-retries", type=int, default=12,
-                    help="per-chunk retry budget (default: 12)")
-    ap.add_argument("--extract", action="store_true",
-                    help="after download, unzip into <dest_dir>/Replica/. "
-                         "Skips scenes already extracted with the expected "
-                         "frame counts.")
-    ap.add_argument("--extract-to", type=Path, default=default_extract_to,
-                    help=f"extract destination (default: {default_extract_to})")
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument(
+        "--dest", type=Path, default=default_dest, help=f"output path for the .zip (default: {default_dest})"
+    )
+    ap.add_argument("--streams", type=int, default=32, help="parallel HTTP Range streams (default: 32)")
+    ap.add_argument("--max-retries", type=int, default=12, help="per-chunk retry budget (default: 12)")
+    ap.add_argument(
+        "--extract",
+        action="store_true",
+        help="after download, unzip into <dest_dir>/Replica/. "
+        "Skips scenes already extracted with the expected "
+        "frame counts.",
+    )
+    ap.add_argument(
+        "--extract-to",
+        type=Path,
+        default=default_extract_to,
+        help=f"extract destination (default: {default_extract_to})",
+    )
     args = ap.parse_args()
 
     signal.signal(signal.SIGINT, _on_sigint)
@@ -81,16 +91,17 @@ def main() -> None:
         f"=== Replica.zip download into {args.dest.parent} ===\n"
         f"    URL    : {REPLICA_ZIP_URL}\n"
         f"    streams: {args.streams}\n"
-        f"    expect : ~{REPLICA_ZIP_SIZE_BYTES / 1e9:.2f} GB\n\n")
+        f"    expect : ~{REPLICA_ZIP_SIZE_BYTES / 1e9:.2f} GB\n\n"
+    )
 
     args.dest.parent.mkdir(parents=True, exist_ok=True)
 
     if args.streams <= 1:
-        download_resumable(REPLICA_ZIP_URL, args.dest,
-                           max_retries=args.max_retries)
+        download_resumable(REPLICA_ZIP_URL, args.dest, max_retries=args.max_retries)
     else:
         download_resumable_parallel(
-            REPLICA_ZIP_URL, args.dest,
+            REPLICA_ZIP_URL,
+            args.dest,
             n_streams=args.streams,
             max_retries=args.max_retries,
         )
@@ -100,7 +111,8 @@ def main() -> None:
         sys.stderr.write(
             f"[warn] downloaded size {actual_size:,} != expected "
             f"{REPLICA_ZIP_SIZE_BYTES:,}; the upstream archive may have "
-            f"changed. Continuing anyway.\n")
+            f"changed. Continuing anyway.\n"
+        )
 
     if args.extract:
         sys.stderr.write(f"\n=== Extracting into {args.extract_to} ===\n")
@@ -112,8 +124,7 @@ def main() -> None:
             check=False,
         )
         if proc.returncode != 0:
-            sys.stderr.write(
-                f"[fatal] unzip failed with code {proc.returncode}\n")
+            sys.stderr.write(f"[fatal] unzip failed with code {proc.returncode}\n")
             sys.exit(proc.returncode)
         sys.stderr.write(f"  unzip done in {time.time() - t0:.0f} s\n")
 
@@ -126,7 +137,8 @@ def main() -> None:
     sys.stderr.write(
         "\n=== Done. ===\n"
         f"  ZIP at  : {args.dest}\n"
-        f"  Scenes  : {args.extract_to if args.extract else '(run with --extract or unzip manually)'}\n")
+        f"  Scenes  : {args.extract_to if args.extract else '(run with --extract or unzip manually)'}\n"
+    )
 
 
 if __name__ == "__main__":

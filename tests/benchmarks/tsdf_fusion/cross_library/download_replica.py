@@ -30,9 +30,7 @@ from typing import List, Optional
 try:
     from remotezip import RemoteZip
 except ImportError as e:  # pragma: no cover
-    raise ImportError(
-        "download_replica needs `remotezip` installed: pip install remotezip"
-    ) from e
+    raise ImportError("download_replica needs `remotezip` installed: pip install remotezip") from e
 
 
 REPLICA_ZIP_URL = "https://cvg-data.inf.ethz.ch/nice-slam/data/Replica.zip"
@@ -76,11 +74,8 @@ def download_scene(
         scene_prefix = f"Replica/{scene}/"
         traj_name = f"{scene_prefix}traj.txt"
         if traj_name not in names:
-            avail = sorted({n.split("/")[1] for n in names if n.startswith("Replica/") and "/" in n[len("Replica/"):]})
-            raise SystemExit(
-                f"scene {scene!r} not found in archive. Available scenes:\n  "
-                + "\n  ".join(avail)
-            )
+            avail = sorted({n.split("/")[1] for n in names if n.startswith("Replica/") and "/" in n[len("Replica/") :]})
+            raise SystemExit(f"scene {scene!r} not found in archive. Available scenes:\n  " + "\n  ".join(avail))
 
         # Enumerate (frame_idx, jpg_name, png_name) tuples for this scene.
         frames_idx: List[int] = []
@@ -120,7 +115,11 @@ def download_scene(
             rz.extract(name, path=out_dir)
             if i % 20 == 0 or i == len(members) - 1:
                 dt = time.perf_counter() - t0
-                kbps = (rz._session_fetched_bytes / 1024.0 / max(dt, 1e-3)) if hasattr(rz, "_session_fetched_bytes") else None
+                kbps = (
+                    (rz._session_fetched_bytes / 1024.0 / max(dt, 1e-3))
+                    if hasattr(rz, "_session_fetched_bytes")
+                    else None
+                )
                 rate = f"  ({kbps:.0f} KB/s)" if kbps else ""
                 print(f"  [{i + 1:>5d} / {len(members):>5d}]  {name}{rate}")
 
@@ -146,9 +145,7 @@ def download_scene(
                                 )
                             os.rmdir(src)
                         else:
-                            raise RuntimeError(
-                                f"conflict moving {src!r} -> {dst!r}"
-                            )
+                            raise RuntimeError(f"conflict moving {src!r} -> {dst!r}")
                     else:
                         os.rename(src, dst)
                 os.rmdir(extracted_scene)
@@ -161,12 +158,9 @@ def download_scene(
 def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("scene", help="scene name (e.g. room_0, office_0)")
-    p.add_argument("--out", default=None,
-                   help="output dir (default: <this_dir>/../data/Replica)")
-    p.add_argument("--stride", type=int, default=1,
-                   help="keep 1 / stride frames")
-    p.add_argument("--max-frames", type=int, default=None,
-                   help="cap total frames after stride")
+    p.add_argument("--out", default=None, help="output dir (default: <this_dir>/../data/Replica)")
+    p.add_argument("--stride", type=int, default=1, help="keep 1 / stride frames")
+    p.add_argument("--max-frames", type=int, default=None, help="cap total frames after stride")
     p.add_argument("--url", default=REPLICA_ZIP_URL)
     args = p.parse_args()
 
@@ -175,8 +169,7 @@ def main() -> None:
         here = os.path.dirname(os.path.abspath(__file__))
         out = os.path.normpath(os.path.join(here, "..", "data", "Replica"))
 
-    download_scene(args.scene, out, stride=args.stride,
-                   max_frames=args.max_frames, url=args.url)
+    download_scene(args.scene, out, stride=args.stride, max_frames=args.max_frames, url=args.url)
 
 
 if __name__ == "__main__":

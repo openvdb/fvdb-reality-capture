@@ -1,3 +1,6 @@
+# Copyright Contributors to the OpenVDB Project
+# SPDX-License-Identifier: Apache-2.0
+#
 """Decay-and-prune experiment on KITTI seq 00.
 
 Single-number measurement of dynamic-scene decay's effect on persistent
@@ -16,6 +19,7 @@ Output: voxel count over time for both runs, plus the final reduction
 ratio. The "single number" the paper cites is V_with_decay / V_no_decay
 at the end of the integration window.
 """
+
 from __future__ import annotations
 
 import argparse
@@ -25,35 +29,33 @@ from pathlib import Path
 
 import numpy as np
 import torch
-
 from fvdb import Grid
 from kitti_loader import load_kitti_scene
 
 
-def integrate_chunk(g, tsdf, weights, scene, chunk_start, chunk_end,
-                    truncation, sensor_origins_gpu):
-    chunk_pts = [
-        torch.from_numpy(scene.points_per_frame[i]).cuda()
-        for i in range(chunk_start, chunk_end)
-    ]
+def integrate_chunk(g, tsdf, weights, scene, chunk_start, chunk_end, truncation, sensor_origins_gpu):
+    chunk_pts = [torch.from_numpy(scene.points_per_frame[i]).cuda() for i in range(chunk_start, chunk_end)]
     chunk_origins = sensor_origins_gpu[chunk_start:chunk_end]
     g, tsdf, weights = g.integrate_tsdf_from_points_frames(
         truncation_distance=truncation,
         points_per_frame=chunk_pts,
         sensor_origins=chunk_origins,
-        tsdf=tsdf, weights=weights,
+        tsdf=tsdf,
+        weights=weights,
         carve_free_space=True,
     )
     del chunk_pts
     return g, tsdf, weights
 
 
-def run(scene, voxel_size, truncation, n_frames, chunk_frames,
-        with_decay, decay_factor, prune_threshold):
+def run(scene, voxel_size, truncation, n_frames, chunk_frames, with_decay, decay_factor, prune_threshold):
     torch.cuda.empty_cache()
     g = Grid.from_dense(
-        dense_dims=[10, 10, 10], ijk_min=[-5, -5, -5],
-        voxel_size=voxel_size, origin=[0, 0, 0], device="cuda",
+        dense_dims=[10, 10, 10],
+        ijk_min=[-5, -5, -5],
+        voxel_size=voxel_size,
+        origin=[0, 0, 0],
+        device="cuda",
     )
     tsdf = torch.zeros(g.num_voxels, device="cuda", dtype=torch.float32)
     weights = torch.zeros(g.num_voxels, device="cuda", dtype=torch.float32)
@@ -67,8 +69,14 @@ def run(scene, voxel_size, truncation, n_frames, chunk_frames,
     for chunk_start in range(0, n_frames, chunk_frames):
         chunk_end = min(chunk_start + chunk_frames, n_frames)
         g, tsdf, weights = integrate_chunk(
-            g, tsdf, weights, scene, chunk_start, chunk_end,
-            truncation, sensor_origins_gpu,
+            g,
+            tsdf,
+            weights,
+            scene,
+            chunk_start,
+            chunk_end,
+            truncation,
+            sensor_origins_gpu,
         )
         if with_decay:
             # Decay weights and prune the grid; tsdf rides along as an extra.
@@ -79,10 +87,12 @@ def run(scene, voxel_size, truncation, n_frames, chunk_frames,
                 extra_sidecars=[tsdf],
             )
         torch.cuda.synchronize()
-        timeline.append({
-            "frames_integrated": chunk_end,
-            "n_voxels": int(g.num_voxels),
-        })
+        timeline.append(
+            {
+                "frames_integrated": chunk_end,
+                "n_voxels": int(g.num_voxels),
+            }
+        )
 
     wall_s = time.perf_counter() - t0
     peak_gb = torch.cuda.max_memory_allocated() / 1e9
@@ -113,34 +123,43 @@ def main():
     ap.add_argument("--json-out", type=Path, required=True)
     args = ap.parse_args()
 
-    print(f"Loading KITTI seq {args.sequence}, first {args.n_frames} frames...",
-          flush=True)
-    scene = load_kitti_scene(args.root, sequence=args.sequence,
-                              max_frames=args.n_frames)
-    print(f"  loaded {scene.n_frames} frames, {scene.total_points:,} points",
-          flush=True)
+    print(f"Loading KITTI seq {args.sequence}, first {args.n_frames} frames...", flush=True)
+    scene = load_kitti_scene(args.root, sequence=args.sequence, max_frames=args.n_frames)
+    print(f"  loaded {scene.n_frames} frames, {scene.total_points:,} points", flush=True)
 
     print(f"\nRun 1/2: WITHOUT decay (baseline)", flush=True)
-    no_decay = run(scene, args.voxel_size, args.truncation,
-                    args.n_frames, args.chunk_frames,
-                    with_decay=False,
-                    decay_factor=1.0, prune_threshold=0.0)
+    no_decay = run(
+        scene,
+        args.voxel_size,
+        args.truncation,
+        args.n_frames,
+        args.chunk_frames,
+        with_decay=False,
+        decay_factor=1.0,
+        prune_threshold=0.0,
+    )
     print(f"  final voxels: {no_decay['final_voxels']:,}", flush=True)
 
-    print(f"\nRun 2/2: WITH decay (γ={args.decay_factor}, "
-          f"threshold={args.prune_threshold} per chunk of "
-          f"{args.chunk_frames} frames)", flush=True)
-    with_decay = run(scene, args.voxel_size, args.truncation,
-                      args.n_frames, args.chunk_frames,
-                      with_decay=True,
-                      decay_factor=args.decay_factor,
-                      prune_threshold=args.prune_threshold)
+    print(
+        f"\nRun 2/2: WITH decay (γ={args.decay_factor}, "
+        f"threshold={args.prune_threshold} per chunk of "
+        f"{args.chunk_frames} frames)",
+        flush=True,
+    )
+    with_decay = run(
+        scene,
+        args.voxel_size,
+        args.truncation,
+        args.n_frames,
+        args.chunk_frames,
+        with_decay=True,
+        decay_factor=args.decay_factor,
+        prune_threshold=args.prune_threshold,
+    )
     print(f"  final voxels: {with_decay['final_voxels']:,}", flush=True)
 
-    reduction = (1 - with_decay["final_voxels"]
-                  / no_decay["final_voxels"]) * 100
-    print(f"\nReduction in persistent voxel count: {reduction:.1f}%",
-          flush=True)
+    reduction = (1 - with_decay["final_voxels"] / no_decay["final_voxels"]) * 100
+    print(f"\nReduction in persistent voxel count: {reduction:.1f}%", flush=True)
 
     out = {
         "args": vars(args) | {"json_out": str(args.json_out)},

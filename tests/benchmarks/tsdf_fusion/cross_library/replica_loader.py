@@ -48,7 +48,7 @@ import numpy as np
 class ReplicaScene:
     depth_images: np.ndarray  # [N, H, W] float32, metres, 0 = no measurement
     cam_to_world: np.ndarray  # [N, 4, 4] float32
-    K: np.ndarray             # [3, 3] float32
+    K: np.ndarray  # [3, 3] float32
     name: str
 
     # Mimic the SyntheticScene attributes the benchmark script expects.
@@ -81,9 +81,7 @@ def _read_traj(path: str) -> np.ndarray:
     for ln in lines:
         vals = [float(x) for x in ln.split()]
         if len(vals) != 16:
-            raise ValueError(
-                f"{path}: expected 16 floats per line (4x4 matrix), got {len(vals)}"
-            )
+            raise ValueError(f"{path}: expected 16 floats per line (4x4 matrix), got {len(vals)}")
         mats.append(np.asarray(vals, np.float32).reshape(4, 4))
     return np.stack(mats, axis=0)
 
@@ -113,9 +111,7 @@ def load_replica_scene(
     try:
         from PIL import Image
     except ImportError as e:  # pragma: no cover
-        raise ImportError(
-            "load_replica_scene needs pillow installed — pip install pillow"
-        ) from e
+        raise ImportError("load_replica_scene needs pillow installed — pip install pillow") from e
 
     intrinsics = {**DEFAULT_REPLICA_INTRINSICS, **(intrinsics or {})}
     W = int(intrinsics["W"])
@@ -130,13 +126,10 @@ def load_replica_scene(
     traj_path = os.path.join(scene_dir, "traj.txt")
     if not os.path.isdir(results_dir):
         raise FileNotFoundError(
-            f"Replica scene at {scene_dir!r} is missing `results/` — "
-            "expected NICE-SLAM rendering layout"
+            f"Replica scene at {scene_dir!r} is missing `results/` — expected NICE-SLAM rendering layout"
         )
     if not os.path.isfile(traj_path):
-        raise FileNotFoundError(
-            f"Replica scene at {scene_dir!r} is missing `traj.txt`"
-        )
+        raise FileNotFoundError(f"Replica scene at {scene_dir!r} is missing `traj.txt`")
 
     cam_to_world_all = _read_traj(traj_path)
     n_total = cam_to_world_all.shape[0]
@@ -150,9 +143,7 @@ def load_replica_scene(
     for out_i, src_i in enumerate(frame_indices):
         depth_path = os.path.join(results_dir, f"depth{src_i:06d}.png")
         if not os.path.isfile(depth_path):
-            raise FileNotFoundError(
-                f"missing {depth_path} — dataset may be incomplete"
-            )
+            raise FileNotFoundError(f"missing {depth_path} — dataset may be incomplete")
         depth_u16 = np.asarray(Image.open(depth_path), dtype=np.uint16)
         if depth_u16.shape != (H, W):
             raise ValueError(

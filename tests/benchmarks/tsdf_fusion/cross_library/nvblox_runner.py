@@ -75,7 +75,6 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 import torch
-
 from nvblox_torch.mapper import Mapper
 from nvblox_torch.mapper_params import MapperParams
 from nvblox_torch.projective_integrator_types import ProjectiveIntegratorType
@@ -119,8 +118,8 @@ def _points_to_spherical_range_image(
     valid = (ranges > 1e-4) & (radial_xy > 1e-6)
     x, y, z, radial_xy, ranges = x[valid], y[valid], z[valid], radial_xy[valid], ranges[valid]
 
-    azimuth = np.arctan2(y, x)                   # (-pi, pi]
-    elevation = np.arctan2(z, radial_xy)         # roughly (-v_fov/2, +v_fov/2) for LiDAR
+    azimuth = np.arctan2(y, x)  # (-pi, pi]
+    elevation = np.arctan2(z, radial_xy)  # roughly (-v_fov/2, +v_fov/2) for LiDAR
 
     # Clamp into the valid range the sensor accepts.
     el_min = -vertical_fov_rad / 2.0
@@ -140,7 +139,7 @@ def _points_to_spherical_range_image(
     # np.unique on the flat index with `return_index=True` to pick
     # the first (smallest-range) entry per pixel.
     flat_idx = v * num_azimuth + u
-    order = np.argsort(ranges)              # ascending
+    order = np.argsort(ranges)  # ascending
     flat_sorted = flat_idx[order]
     range_sorted = ranges[order]
     _, first_idx = np.unique(flat_sorted, return_index=True)
@@ -186,10 +185,10 @@ def run_lidar(spec: Dict[str, Any]) -> Dict[str, Any]:
     warmup_frames = int(spec.get("warmup_frames", 2))
 
     data = np.load(spec["lidar_sweeps_npz"])
-    pts_concat = data["points_per_frame_concat"]          # [N_total, 3]
-    pts_offsets = data["points_per_frame_offsets"]        # [n_frames + 1]
-    sensor_origins = data["sensor_origins"]               # [n_frames, 3]
-    cam_to_world_np = data["cam_to_world"]                # [n_frames, 4, 4]
+    pts_concat = data["points_per_frame_concat"]  # [N_total, 3]
+    pts_offsets = data["points_per_frame_offsets"]  # [n_frames + 1]
+    sensor_origins = data["sensor_origins"]  # [n_frames, 3]
+    cam_to_world_np = data["cam_to_world"]  # [n_frames, 4, 4]
     n_frames = len(pts_offsets) - 1
 
     # Build the nvblox mapper up-front.
@@ -225,8 +224,7 @@ def run_lidar(spec: Dict[str, Any]) -> Dict[str, Any]:
         pts_w = pts_concat[start:end]
         pose = cam_to_world_np[i]
         pts_s = _world_points_to_sensor_frame(pts_w, pose)
-        depth_img = _points_to_spherical_range_image(
-            pts_s, num_azimuth, num_elevation, vertical_fov_rad)
+        depth_img = _points_to_spherical_range_image(pts_s, num_azimuth, num_elevation, vertical_fov_rad)
         depth_t = torch.from_numpy(depth_img).cuda()
         pose_t = torch.from_numpy(pose).float()
         mapper.add_depth_frame(
@@ -277,8 +275,7 @@ def run_lidar(spec: Dict[str, Any]) -> Dict[str, Any]:
         block_dim_vox = int(tsdf_view.block_dim_in_voxels())
     except Exception:
         pass
-    n_voxels_upper = (
-        n_blocks * (block_dim_vox ** 3) if n_blocks is not None else -1)
+    n_voxels_upper = n_blocks * (block_dim_vox**3) if n_blocks is not None else -1
 
     # Approximate GPU-mem peak. `num_allocated_bytes()` reports the
     # live size of the TSDF layer only; we want the total nvblox
@@ -328,7 +325,7 @@ def run_lidar(spec: Dict[str, Any]) -> Dict[str, Any]:
     esdf_cold_ms = -1.0
     esdf_warm_ms_min = -1.0
     esdf_warm_ms_median = -1.0
-    esdf_warm_calls  = int(spec.get("esdf_warm_calls", 5))
+    esdf_warm_calls = int(spec.get("esdf_warm_calls", 5))
     if bool(spec.get("with_esdf", False)):
         try:
             # Cold call: the only call where nvblox actually builds
@@ -442,13 +439,14 @@ def run_lidar_occupancy(spec: Dict[str, Any]) -> Dict[str, Any]:
         pts_w = pts_concat[start:end]
         pose = cam_to_world_np[i]
         pts_s = _world_points_to_sensor_frame(pts_w, pose)
-        depth_img = _points_to_spherical_range_image(
-            pts_s, num_azimuth, num_elevation, vertical_fov_rad)
+        depth_img = _points_to_spherical_range_image(pts_s, num_azimuth, num_elevation, vertical_fov_rad)
         depth_t = torch.from_numpy(depth_img).cuda()
         pose_t = torch.from_numpy(pose).float()
         mapper.add_depth_frame(
-            depth_frame=depth_t, t_w_c=pose_t,
-            sensor=sensor, mapper_id=0,
+            depth_frame=depth_t,
+            t_w_c=pose_t,
+            sensor=sensor,
+            mapper_id=0,
         )
 
     for i in range(min(warmup_frames, n_frames)):
@@ -490,8 +488,7 @@ def run_lidar_occupancy(spec: Dict[str, Any]) -> Dict[str, Any]:
             break
         except Exception:
             continue
-    n_voxels_upper = (
-        n_blocks * (block_dim_vox ** 3) if n_blocks is not None else -1)
+    n_voxels_upper = n_blocks * (block_dim_vox**3) if n_blocks is not None else -1
 
     gpu_used_gb = -1.0
     try:
@@ -544,9 +541,9 @@ def run_depth(spec: Dict[str, Any]) -> Dict[str, Any]:
     warmup_frames = int(spec.get("warmup_frames", 2))
 
     data = np.load(spec["depth_npz"])
-    depth_images = data["depth_images"]   # [N, H, W] fp32 metres
-    cam_to_world = data["cam_to_world"]   # [N, 4, 4] fp32
-    K_np         = data["K"]              # [3, 3] fp32
+    depth_images = data["depth_images"]  # [N, H, W] fp32 metres
+    cam_to_world = data["cam_to_world"]  # [N, 4, 4] fp32
+    K_np = data["K"]  # [3, 3] fp32
     n_frames, height, width = depth_images.shape
 
     params = MapperParams()
@@ -567,10 +564,12 @@ def run_depth(spec: Dict[str, Any]) -> Dict[str, Any]:
 
     def one_frame(i: int) -> None:
         depth_t = torch.from_numpy(depth_images[i]).cuda()
-        pose_t  = torch.from_numpy(cam_to_world[i]).float()
+        pose_t = torch.from_numpy(cam_to_world[i]).float()
         mapper.add_depth_frame(
-            depth_frame=depth_t, t_w_c=pose_t,
-            sensor=sensor, mapper_id=0,
+            depth_frame=depth_t,
+            t_w_c=pose_t,
+            sensor=sensor,
+            mapper_id=0,
         )
 
     for i in range(min(warmup_frames, n_frames)):
@@ -605,8 +604,7 @@ def run_depth(spec: Dict[str, Any]) -> Dict[str, Any]:
         block_dim_vox = int(tsdf_view.block_dim_in_voxels())
     except Exception:
         pass
-    n_voxels_upper = (
-        n_blocks * (block_dim_vox ** 3) if n_blocks is not None else -1)
+    n_voxels_upper = n_blocks * (block_dim_vox**3) if n_blocks is not None else -1
 
     gpu_used_gb = -1.0
     try:
@@ -625,7 +623,7 @@ def run_depth(spec: Dict[str, Any]) -> Dict[str, Any]:
         mapper.update_color_mesh(mapper_id=0)
         mesh = mapper.get_color_mesh(mapper_id=0)
         n_mesh_verts = int(mesh.vertices.shape[0])
-        n_mesh_tris  = int(mesh.triangles.shape[0])
+        n_mesh_tris = int(mesh.triangles.shape[0])
     except Exception:
         pass
 
@@ -697,8 +695,8 @@ def main() -> None:
             result = run_depth(spec)
         else:
             raise NotImplementedError(
-                f"workload {spec['workload']!r} not implemented (supported: "
-                "'lidar', 'lidar_occupancy', 'depth')")
+                f"workload {spec['workload']!r} not implemented (supported: 'lidar', 'lidar_occupancy', 'depth')"
+            )
     except Exception as e:  # noqa: BLE001
         result = {
             "ok": False,

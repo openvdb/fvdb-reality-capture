@@ -29,6 +29,7 @@ Usage:
         --trunc-voxel-multiplier 3 \\
         --json-out ./results/scale_ceiling_mai_city.json
 """
+
 from __future__ import annotations
 
 import argparse
@@ -43,13 +44,10 @@ from typing import Any
 
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
+import fvdb
 import numpy as np
 import torch
-
-import fvdb
-
 from mai_city_loader import load_mai_city_scene
-
 
 NVBLOX_ENV_PYTHON = "/home/fwilliams/bin/miniconda3/envs/nvblox/bin/python"
 
@@ -64,19 +62,17 @@ def _run_fvdb(
     clock (per-frame amortised) and peak GPU memory."""
     device = "cuda"
 
-    points_torch = [
-        torch.from_numpy(p).to(device=device, dtype=torch.float32)
-        for p in scene.points_per_frame
-    ]
-    sensor_origins_t = torch.from_numpy(scene.sensor_origins).to(
-        device=device, dtype=torch.float32)
+    points_torch = [torch.from_numpy(p).to(device=device, dtype=torch.float32) for p in scene.points_per_frame]
+    sensor_origins_t = torch.from_numpy(scene.sensor_origins).to(device=device, dtype=torch.float32)
 
     seed_grid = fvdb.Grid.from_dense(
-        dense_dims=[1, 1, 1], ijk_min=[0, 0, 0],
-        voxel_size=voxel_size, origin=[0, 0, 0], device=device,
+        dense_dims=[1, 1, 1],
+        ijk_min=[0, 0, 0],
+        voxel_size=voxel_size,
+        origin=[0, 0, 0],
+        device=device,
     )
-    log_odds_init = torch.zeros(
-        seed_grid.num_voxels, device=device, dtype=torch.float32)
+    log_odds_init = torch.zeros(seed_grid.num_voxels, device=device, dtype=torch.float32)
 
     torch.cuda.reset_peak_memory_stats()
     torch.cuda.synchronize()
@@ -103,8 +99,8 @@ def _run_fvdb(
     # paper's "fvdb produces an actually-usable occupancy volume".
     lo = out_log_odds
     n_occupied = int((lo > 2.0).sum().item())
-    n_free     = int((lo < -2.0).sum().item())
-    n_unknown  = int((lo.abs() <= 2.0).sum().item())
+    n_free = int((lo < -2.0).sum().item())
+    n_unknown = int((lo.abs() <= 2.0).sum().item())
 
     return {
         "system": "fvdb",
@@ -162,7 +158,7 @@ def _run_nvblox(
             "warmup_frames": 2,
         }
         spec_path = os.path.join(tmp, "spec.json")
-        out_path  = os.path.join(tmp, "result.json")
+        out_path = os.path.join(tmp, "result.json")
         with open(spec_path, "w") as f:
             json.dump(spec, f)
 
@@ -170,11 +166,13 @@ def _run_nvblox(
         env["CUDA_VISIBLE_DEVICES"] = env.get("CUDA_VISIBLE_DEVICES", "1")
         proc = subprocess.run(
             [NVBLOX_ENV_PYTHON, runner, "--spec", spec_path, "--output", out_path],
-            env=env, capture_output=True, text=True, timeout=3600,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=3600,
         )
         if not os.path.exists(out_path):
-            return {"system": "nvblox", "ok": False,
-                    "failure": f"no output. stderr tail: {proc.stderr[-500:]!r}"}
+            return {"system": "nvblox", "ok": False, "failure": f"no output. stderr tail: {proc.stderr[-500:]!r}"}
         with open(out_path, "r") as f:
             result = json.load(f)
 
@@ -185,7 +183,10 @@ def _run_nvblox(
 
 
 def _run_one_config(
-    scene, voxel_size: float, truncation: float, skip_nvblox: bool,
+    scene,
+    voxel_size: float,
+    truncation: float,
+    skip_nvblox: bool,
 ) -> dict[str, Any]:
     print(f"\n[config] voxel={voxel_size}  trunc={truncation}")
     result: dict[str, Any] = {
@@ -196,15 +197,18 @@ def _run_one_config(
         result["fvdb"] = _run_fvdb(scene, voxel_size, truncation)
         result["fvdb"]["ok"] = True
         r = result["fvdb"]
-        print(f"  fvdb: fuse {r['fuse_s']:.2f} s  ({r['ms_per_f']:.1f} ms/f)  "
-              f"voxels {r['n_voxels']:,}  leaves {r['n_leaves']:,}  "
-              f"peak_gb {r['peak_torch_gb']:.2f}  "
-              f"occ {r['n_occupied_voxels']:,} / "
-              f"free {r['n_free_voxels']:,} / unknown {r['n_unknown_voxels']:,}")
+        print(
+            f"  fvdb: fuse {r['fuse_s']:.2f} s  ({r['ms_per_f']:.1f} ms/f)  "
+            f"voxels {r['n_voxels']:,}  leaves {r['n_leaves']:,}  "
+            f"peak_gb {r['peak_torch_gb']:.2f}  "
+            f"occ {r['n_occupied_voxels']:,} / "
+            f"free {r['n_free_voxels']:,} / unknown {r['n_unknown_voxels']:,}"
+        )
     except torch.cuda.OutOfMemoryError as e:
         print(f"  fvdb: OOM - {e}")
         result["fvdb"] = {"ok": False, "failure": f"OOM: {e}"}
-        torch.cuda.empty_cache(); gc.collect()
+        torch.cuda.empty_cache()
+        gc.collect()
     except Exception as e:  # noqa: BLE001
         print(f"  fvdb: failed ({type(e).__name__}: {e})")
         result["fvdb"] = {"ok": False, "failure": f"{type(e).__name__}: {e}"}
@@ -219,17 +223,18 @@ def _run_one_config(
             nvblox_result = _run_nvblox(scene, voxel_size, truncation)
             result["nvblox"] = nvblox_result
             if nvblox_result.get("ok", False):
-                print(f"  nvblox: fuse {nvblox_result['wall_s']:.2f} s  "
-                      f"({nvblox_result['ms_per_f']:.1f} ms/f)  "
-                      f"approx_vx {nvblox_result['n_voxels']:,}  "
-                      f"blocks {nvblox_result['n_blocks']:,}  "
-                      f"gpu_gb {nvblox_result.get('gpu_used_gb', -1):.2f}")
+                print(
+                    f"  nvblox: fuse {nvblox_result['wall_s']:.2f} s  "
+                    f"({nvblox_result['ms_per_f']:.1f} ms/f)  "
+                    f"approx_vx {nvblox_result['n_voxels']:,}  "
+                    f"blocks {nvblox_result['n_blocks']:,}  "
+                    f"gpu_gb {nvblox_result.get('gpu_used_gb', -1):.2f}"
+                )
             else:
                 print(f"  nvblox: FAILED {nvblox_result.get('failure', '?')}")
         except Exception as e:  # noqa: BLE001
             print(f"  nvblox: driver error ({type(e).__name__}: {e})")
-            result["nvblox"] = {"ok": False,
-                                "failure": f"driver: {type(e).__name__}: {e}"}
+            result["nvblox"] = {"ok": False, "failure": f"driver: {type(e).__name__}: {e}"}
 
     return result
 
@@ -240,17 +245,17 @@ def _format_scale_table(results: list[dict[str, Any]]) -> str:
     `fvdb∞` means nvblox OOM/FAILed while fvdb succeeded."""
     lines = []
     lines.append("=== Occupancy Scale Ceiling (Mai City) ===")
-    lines.append(f"{'voxel':>6}  {'fvdb_voxels':>12}  {'fvdb_ms/f':>10}  "
-                 f"{'fvdb_gb':>7}  {'nvblox_ms/f':>12}  {'nvblox_gb':>9}  "
-                 f"{'ratio':>8}")
+    lines.append(
+        f"{'voxel':>6}  {'fvdb_voxels':>12}  {'fvdb_ms/f':>10}  "
+        f"{'fvdb_gb':>7}  {'nvblox_ms/f':>12}  {'nvblox_gb':>9}  "
+        f"{'ratio':>8}"
+    )
     for r in results:
         vs = r["voxel_size_m"]
         fv = r.get("fvdb", {})
         nv = r.get("nvblox", {})
         if fv.get("ok"):
-            fv_str = (f"{fv['n_voxels']:>12,}  "
-                      f"{fv['ms_per_f']:>10.1f}  "
-                      f"{fv['peak_torch_gb']:>7.2f}")
+            fv_str = f"{fv['n_voxels']:>12,}  {fv['ms_per_f']:>10.1f}  {fv['peak_torch_gb']:>7.2f}"
         else:
             fv_str = f"{'OOM':>12}  {'--':>10}  {'--':>7}"
         if nv.get("ok"):
@@ -263,10 +268,12 @@ def _format_scale_table(results: list[dict[str, Any]]) -> str:
             nv_str = f"{nv_ms:>12.1f}  {nv_gb:>9.2f}  {ratio:>8}"
         else:
             fail = str(nv.get("failure", ""))
-            looks_oom = ("OOM" in fail.upper()
-                         or "OutOfMemory" in fail
-                         or "cudaMalloc" in fail
-                         or "out of memory" in fail.lower())
+            looks_oom = (
+                "OOM" in fail.upper()
+                or "OutOfMemory" in fail
+                or "cudaMalloc" in fail
+                or "out of memory" in fail.lower()
+            )
             if looks_oom:
                 nv_str = f"{'OOM':>12}  {'--':>9}  {'fvdb∞':>8}"
             elif "skipped" in fail.lower():
@@ -279,8 +286,7 @@ def _format_scale_table(results: list[dict[str, Any]]) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", required=True,
-                    help="Path to Mai City root (contains bin/sequences/.../velodyne)")
+    ap.add_argument("--root", required=True, help="Path to Mai City root (contains bin/sequences/.../velodyne)")
     ap.add_argument("--sequence", default="00")
     ap.add_argument("--n-frames", type=int, default=100)
     ap.add_argument("--voxel-sizes-m", type=float, nargs="+", required=True)
@@ -289,25 +295,32 @@ def main() -> None:
     ap.add_argument("--json-out", type=Path, default=None)
     args = ap.parse_args()
 
-    configs = [{
-        "voxel_size": float(vs),
-        "truncation":  float(vs) * args.trunc_voxel_multiplier,
-    } for vs in args.voxel_sizes_m]
+    configs = [
+        {
+            "voxel_size": float(vs),
+            "truncation": float(vs) * args.trunc_voxel_multiplier,
+        }
+        for vs in args.voxel_sizes_m
+    ]
 
     print(f"[load] Mai City seq={args.sequence}  n_frames={args.n_frames}")
     scene = load_mai_city_scene(
-        root_dir=args.root, sequence=args.sequence,
+        root_dir=args.root,
+        sequence=args.sequence,
         max_frames=args.n_frames,
     )
-    print(f"[load] done. {scene.n_frames} frames, "
-          f"{scene.total_points / 1e6:.2f} M points total")
+    print(f"[load] done. {scene.n_frames} frames, {scene.total_points / 1e6:.2f} M points total")
 
     results: list[dict[str, Any]] = []
     for cfg in configs:
-        results.append(_run_one_config(
-            scene, voxel_size=cfg["voxel_size"],
-            truncation=cfg["truncation"], skip_nvblox=args.skip_nvblox,
-        ))
+        results.append(
+            _run_one_config(
+                scene,
+                voxel_size=cfg["voxel_size"],
+                truncation=cfg["truncation"],
+                skip_nvblox=args.skip_nvblox,
+            )
+        )
 
     print("")
     print(_format_scale_table(results))
@@ -315,14 +328,18 @@ def main() -> None:
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         with args.json_out.open("w") as f:
-            json.dump({
-                "config": {
-                    "sequence": args.sequence,
-                    "n_frames": args.n_frames,
-                    "trunc_voxel_multiplier": args.trunc_voxel_multiplier,
+            json.dump(
+                {
+                    "config": {
+                        "sequence": args.sequence,
+                        "n_frames": args.n_frames,
+                        "trunc_voxel_multiplier": args.trunc_voxel_multiplier,
+                    },
+                    "results": results,
                 },
-                "results": results,
-            }, f, indent=2)
+                f,
+                indent=2,
+            )
         print(f"\nWrote {args.json_out}")
 
 

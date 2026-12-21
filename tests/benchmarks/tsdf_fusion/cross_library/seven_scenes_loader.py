@@ -74,7 +74,7 @@ class SevenScenesScene:
 
     depth_images: np.ndarray  # [N, H, W] float32 metres (invalid -> 0)
     cam_to_world: np.ndarray  # [N, 4, 4] float32
-    K: np.ndarray             # [3, 3] float32 (intrinsic, shared)
+    K: np.ndarray  # [3, 3] float32 (intrinsic, shared)
     sequence_ids: np.ndarray  # [N] int32: which sequence each frame came from
 
     @property
@@ -126,28 +126,23 @@ def load_seven_scenes_scene(
     try:
         from PIL import Image
     except ImportError as e:
-        raise ImportError(
-            "load_seven_scenes_scene needs pillow: pip install pillow"
-        ) from e
+        raise ImportError("load_seven_scenes_scene needs pillow: pip install pillow") from e
 
     intr = {**DEFAULT_SEVEN_SCENES_INTRINSICS, **(intrinsics or {})}
     W, H = int(intr["W"]), int(intr["H"])
     K = np.array(
-        [[intr["fx"], 0, intr["cx"]],
-         [0, intr["fy"], intr["cy"]],
-         [0, 0, 1]],
+        [[intr["fx"], 0, intr["cx"]], [0, intr["fy"], intr["cy"]], [0, 0, 1]],
         dtype=np.float32,
     )
 
     if sequences is None:
         sequences = sorted(
-            name for name in os.listdir(scene_dir)
+            name
+            for name in os.listdir(scene_dir)
             if name.startswith("seq-") and os.path.isdir(os.path.join(scene_dir, name))
         )
     if not sequences:
-        raise FileNotFoundError(
-            f"No `seq-*/` subdirectories found in {scene_dir!r}"
-        )
+        raise FileNotFoundError(f"No `seq-*/` subdirectories found in {scene_dir!r}")
 
     depth_list: List[np.ndarray] = []
     c2w_list: List[np.ndarray] = []
@@ -155,8 +150,7 @@ def load_seven_scenes_scene(
 
     for sid, seq_name in enumerate(sequences):
         seq_dir = os.path.join(scene_dir, seq_name)
-        depth_files = sorted(glob.glob(os.path.join(seq_dir, "frame-*.depth.png")),
-                              key=_frame_index)
+        depth_files = sorted(glob.glob(os.path.join(seq_dir, "frame-*.depth.png")), key=_frame_index)
         if stride > 1:
             depth_files = depth_files[::stride]
         for dpath in depth_files:
@@ -169,9 +163,7 @@ def load_seven_scenes_scene(
             # Depth in mm uint16; invalid = 65535 -> 0 metres.
             d = np.array(Image.open(dpath), dtype=np.uint16)
             if d.shape != (H, W):
-                raise ValueError(
-                    f"{dpath} depth is {d.shape}, expected ({H}, {W})"
-                )
+                raise ValueError(f"{dpath} depth is {d.shape}, expected ({H}, {W})")
             d_m = d.astype(np.float32) * intr["depth_scale_mm_to_m"]
             d_m[d == intr["depth_invalid_marker"]] = 0.0
             # Also zero out implausibly-far pixels (sensor noise).
@@ -180,9 +172,7 @@ def load_seven_scenes_scene(
             # Pose: space-separated 4x4.
             pose = np.loadtxt(ppath, dtype=np.float32)
             if pose.shape != (4, 4):
-                raise ValueError(
-                    f"{ppath} pose is {pose.shape}, expected (4, 4)"
-                )
+                raise ValueError(f"{ppath} pose is {pose.shape}, expected (4, 4)")
 
             depth_list.append(d_m)
             c2w_list.append(pose)
@@ -194,10 +184,7 @@ def load_seven_scenes_scene(
             break
 
     if not depth_list:
-        raise FileNotFoundError(
-            f"No frames loaded from {scene_dir!r} "
-            f"(sequences={sequences}, stride={stride})"
-        )
+        raise FileNotFoundError(f"No frames loaded from {scene_dir!r} (sequences={sequences}, stride={stride})")
 
     return SevenScenesScene(
         depth_images=np.stack(depth_list, axis=0),
@@ -217,19 +204,17 @@ if __name__ == "__main__":
     p.add_argument("--stride", type=int, default=1)
     args = p.parse_args()
 
-    scene = load_seven_scenes_scene(
-        args.scene_dir, max_frames=args.max_frames, stride=args.stride
-    )
+    scene = load_seven_scenes_scene(args.scene_dir, max_frames=args.max_frames, stride=args.stride)
     print(f"Loaded {scene.n_frames} frames from {args.scene_dir!r}")
     print(f"  depth_images: {scene.depth_images.shape} {scene.depth_images.dtype}")
     print(f"  cam_to_world: {scene.cam_to_world.shape} {scene.cam_to_world.dtype}")
     print(f"  K:\n{scene.K}")
     seqs, counts = np.unique(scene.sequence_ids, return_counts=True)
-    print(f"  per-sequence counts: " + ", ".join(
-        f"seq{sid}={c}" for sid, c in zip(seqs.tolist(), counts.tolist())
-    ))
+    print(f"  per-sequence counts: " + ", ".join(f"seq{sid}={c}" for sid, c in zip(seqs.tolist(), counts.tolist())))
     valid_frac = (scene.depth_images > 0).mean()
-    print(f"  valid-depth fraction (mean over frames): {valid_frac*100:.1f}%")
-    print(f"  depth range (valid pixels): "
-          f"{scene.depth_images[scene.depth_images > 0].min():.3f} -> "
-          f"{scene.depth_images.max():.3f} m")
+    print(f"  valid-depth fraction (mean over frames): {valid_frac * 100:.1f}%")
+    print(
+        f"  depth range (valid pixels): "
+        f"{scene.depth_images[scene.depth_images > 0].min():.3f} -> "
+        f"{scene.depth_images.max():.3f} m"
+    )

@@ -43,6 +43,7 @@ Usage:
         --voxel-size 0.2 --truncation 0.6 --max-distance 2.0 \\
         --json-out ./results/esdf_vs_nvblox_mai_city.json
 """
+
 from __future__ import annotations
 
 import argparse
@@ -58,13 +59,10 @@ from typing import Any
 
 os.environ.setdefault("PYTORCH_ALLOC_CONF", "expandable_segments:True")
 
+import fvdb
 import numpy as np
 import torch
-
-import fvdb
-
 from mai_city_loader import load_mai_city_scene
-
 
 NVBLOX_ENV_PYTHON = "/home/fwilliams/bin/miniconda3/envs/nvblox/bin/python"
 
@@ -93,16 +91,15 @@ def _run_fvdb(
     """
     device = "cuda"
 
-    points_torch = [
-        torch.from_numpy(p).to(device=device, dtype=torch.float32)
-        for p in scene.points_per_frame
-    ]
-    sensor_origins_t = torch.from_numpy(scene.sensor_origins).to(
-        device=device, dtype=torch.float32)
+    points_torch = [torch.from_numpy(p).to(device=device, dtype=torch.float32) for p in scene.points_per_frame]
+    sensor_origins_t = torch.from_numpy(scene.sensor_origins).to(device=device, dtype=torch.float32)
 
     seed_grid = fvdb.Grid.from_dense(
-        dense_dims=[1, 1, 1], ijk_min=[0, 0, 0],
-        voxel_size=voxel_size, origin=[0, 0, 0], device=device,
+        dense_dims=[1, 1, 1],
+        ijk_min=[0, 0, 0],
+        voxel_size=voxel_size,
+        origin=[0, 0, 0],
+        device=device,
     )
     tsdf_init = torch.zeros(seed_grid.num_voxels, device=device, dtype=torch.float32)
     w_init = torch.zeros(seed_grid.num_voxels, device=device, dtype=torch.float32)
@@ -127,8 +124,11 @@ def _run_fvdb(
     torch.cuda.synchronize()
     t0 = time.perf_counter()
     esdf_grid, esdf = tsdf_grid.compute_esdf(
-        tsdf, w, truncation_distance=truncation,
-        max_distance=max_distance, use_vbm=True,
+        tsdf,
+        w,
+        truncation_distance=truncation,
+        max_distance=max_distance,
+        use_vbm=True,
     )
     torch.cuda.synchronize()
     esdf_cold_ms = (time.perf_counter() - t0) * 1000.0
@@ -146,9 +146,13 @@ def _run_fvdb(
         torch.cuda.synchronize()
         t0 = time.perf_counter()
         new_grid, new_esdf = tsdf_grid.compute_esdf_incremental(
-            tsdf, w, prev_grid, prev_esdf,
+            tsdf,
+            w,
+            prev_grid,
+            prev_esdf,
             truncation_distance=truncation,
-            max_distance=max_distance, use_vbm=True,
+            max_distance=max_distance,
+            use_vbm=True,
         )
         torch.cuda.synchronize()
         warm_samples.append((time.perf_counter() - t0) * 1000.0)
@@ -160,14 +164,17 @@ def _run_fvdb(
     # (grid, esdf) directly without entering C++. This is the
     # apples-to-apples equivalent of nvblox's "no dirty blocks"
     # cache hit.
-    dirty_all_false = torch.zeros(tsdf_grid.num_voxels, device=device,
-                                   dtype=torch.bool)
+    dirty_all_false = torch.zeros(tsdf_grid.num_voxels, device=device, dtype=torch.bool)
     # Warmup.
     for _ in range(2):
         _ = tsdf_grid.compute_esdf_incremental(
-            tsdf, w, esdf_grid, esdf,
+            tsdf,
+            w,
+            esdf_grid,
+            esdf,
             truncation_distance=truncation,
-            max_distance=max_distance, use_vbm=True,
+            max_distance=max_distance,
+            use_vbm=True,
             dirty_mask=dirty_all_false,
         )
     warm_dirty_samples = []
@@ -175,9 +182,13 @@ def _run_fvdb(
         torch.cuda.synchronize()
         t0 = time.perf_counter()
         _ = tsdf_grid.compute_esdf_incremental(
-            tsdf, w, esdf_grid, esdf,
+            tsdf,
+            w,
+            esdf_grid,
+            esdf,
             truncation_distance=truncation,
-            max_distance=max_distance, use_vbm=True,
+            max_distance=max_distance,
+            use_vbm=True,
             dirty_mask=dirty_all_false,
         )
         torch.cuda.synchronize()
@@ -197,14 +208,11 @@ def _run_fvdb(
         "esdf_n_voxels": esdf_n_voxels,
         "esdf_cold_ms": esdf_cold_ms,
         "esdf_warm_ms_min": min(warm_samples) if warm_samples else -1.0,
-        "esdf_warm_ms_median": (statistics.median(warm_samples)
-                                 if warm_samples else -1.0),
+        "esdf_warm_ms_median": (statistics.median(warm_samples) if warm_samples else -1.0),
         "esdf_warm_ms_max": max(warm_samples) if warm_samples else -1.0,
         "esdf_warm_calls": len(warm_samples),
-        "esdf_warm_dirty_ms_min": (min(warm_dirty_samples)
-                                    if warm_dirty_samples else -1.0),
-        "esdf_warm_dirty_ms_median": (statistics.median(warm_dirty_samples)
-                                       if warm_dirty_samples else -1.0),
+        "esdf_warm_dirty_ms_min": (min(warm_dirty_samples) if warm_dirty_samples else -1.0),
+        "esdf_warm_dirty_ms_median": (statistics.median(warm_dirty_samples) if warm_dirty_samples else -1.0),
         "peak_torch_gb": peak_torch_gb,
         "voxel_size_m": voxel_size,
         "truncation_m": truncation,
@@ -256,7 +264,7 @@ def _run_nvblox(
             "esdf_warm_calls": esdf_warm_calls,
         }
         spec_path = os.path.join(tmp, "spec.json")
-        out_path  = os.path.join(tmp, "result.json")
+        out_path = os.path.join(tmp, "result.json")
         with open(spec_path, "w") as f:
             json.dump(spec, f)
 
@@ -264,11 +272,13 @@ def _run_nvblox(
         env["CUDA_VISIBLE_DEVICES"] = env.get("CUDA_VISIBLE_DEVICES", "1")
         proc = subprocess.run(
             [NVBLOX_ENV_PYTHON, runner, "--spec", spec_path, "--output", out_path],
-            env=env, capture_output=True, text=True, timeout=3600,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=3600,
         )
         if not os.path.exists(out_path):
-            return {"system": "nvblox", "ok": False,
-                    "failure": f"no output. stderr tail: {proc.stderr[-500:]!r}"}
+            return {"system": "nvblox", "ok": False, "failure": f"no output. stderr tail: {proc.stderr[-500:]!r}"}
         with open(out_path, "r") as f:
             result = json.load(f)
 
@@ -293,8 +303,7 @@ def _run_one_config(
     `torch.cuda.OutOfMemoryError`, and frees intermediate state
     between configs so fine-voxel runs don't inherit fragmentation
     from coarse ones."""
-    print(f"\n[config] voxel={voxel_size}  trunc={truncation}  "
-          f"max_dist={max_distance}")
+    print(f"\n[config] voxel={voxel_size}  trunc={truncation}  max_dist={max_distance}")
     result: dict[str, Any] = {
         "voxel_size_m": voxel_size,
         "truncation_m": truncation,
@@ -305,15 +314,21 @@ def _run_one_config(
     torch.cuda.reset_peak_memory_stats()
     try:
         result["fvdb"] = _run_fvdb(
-            scene, voxel_size, truncation, max_distance, esdf_warm_calls,
+            scene,
+            voxel_size,
+            truncation,
+            max_distance,
+            esdf_warm_calls,
         )
         result["fvdb"]["ok"] = True
         r = result["fvdb"]
-        print(f"  fvdb: TSDF {r['tsdf_n_voxels']:,} vx, "
-              f"ESDF {r['esdf_n_voxels']:,} vx, "
-              f"cold {r['esdf_cold_ms']:.1f} ms, "
-              f"warm {r['esdf_warm_ms_median']:.1f} ms, "
-              f"peak_gb {r['peak_torch_gb']:.2f}")
+        print(
+            f"  fvdb: TSDF {r['tsdf_n_voxels']:,} vx, "
+            f"ESDF {r['esdf_n_voxels']:,} vx, "
+            f"cold {r['esdf_cold_ms']:.1f} ms, "
+            f"warm {r['esdf_warm_ms_median']:.1f} ms, "
+            f"peak_gb {r['peak_torch_gb']:.2f}"
+        )
     except torch.cuda.OutOfMemoryError as e:
         print(f"  fvdb: OOM at voxel_size={voxel_size} - {e}")
         result["fvdb"] = {"ok": False, "failure": f"OOM: {e}"}
@@ -323,8 +338,7 @@ def _run_one_config(
         gc.collect()
     except Exception as e:  # noqa: BLE001
         print(f"  fvdb: failed ({type(e).__name__}: {e})")
-        result["fvdb"] = {"ok": False,
-                          "failure": f"{type(e).__name__}: {e}"}
+        result["fvdb"] = {"ok": False, "failure": f"{type(e).__name__}: {e}"}
 
     torch.cuda.empty_cache()
     gc.collect()
@@ -335,20 +349,25 @@ def _run_one_config(
     else:
         try:
             nvblox_result = _run_nvblox(
-                scene, voxel_size, truncation, max_distance, esdf_warm_calls,
+                scene,
+                voxel_size,
+                truncation,
+                max_distance,
+                esdf_warm_calls,
             )
             result["nvblox"] = nvblox_result
             if nvblox_result.get("ok", False):
-                print(f"  nvblox: approx_vx {nvblox_result['n_voxels']:,}, "
-                      f"cold {nvblox_result['esdf_cold_ms']:.1f} ms, "
-                      f"warm {nvblox_result['esdf_warm_ms_median']:.2f} ms, "
-                      f"gpu_gb {nvblox_result.get('gpu_used_gb', -1):.2f}")
+                print(
+                    f"  nvblox: approx_vx {nvblox_result['n_voxels']:,}, "
+                    f"cold {nvblox_result['esdf_cold_ms']:.1f} ms, "
+                    f"warm {nvblox_result['esdf_warm_ms_median']:.2f} ms, "
+                    f"gpu_gb {nvblox_result.get('gpu_used_gb', -1):.2f}"
+                )
             else:
                 print(f"  nvblox: FAILED {nvblox_result.get('failure', '?')}")
         except Exception as e:  # noqa: BLE001
             print(f"  nvblox: driver error ({type(e).__name__}: {e})")
-            result["nvblox"] = {"ok": False,
-                                "failure": f"driver: {type(e).__name__}: {e}"}
+            result["nvblox"] = {"ok": False, "failure": f"driver: {type(e).__name__}: {e}"}
 
     return result
 
@@ -361,22 +380,25 @@ def _format_scale_table(results: list[dict[str, Any]]) -> str:
     wins; `∞` means nvblox OOM'd."""
     lines = []
     lines.append("=== ESDF Scale Ceiling (Mai City) ===")
-    lines.append(f"{'voxel':>6}  {'fvdb_ESDF_vx':>12}  {'fvdb_cold_ms':>13}  "
-                 f"{'fvdb_warm_ms':>13}  {'fvdb_dirty_ms':>14}  {'fvdb_gb':>7}  "
-                 f"{'nvblox_cold_ms':>14}  {'nvblox_gb':>9}  {'cold_x':>8}")
+    lines.append(
+        f"{'voxel':>6}  {'fvdb_ESDF_vx':>12}  {'fvdb_cold_ms':>13}  "
+        f"{'fvdb_warm_ms':>13}  {'fvdb_dirty_ms':>14}  {'fvdb_gb':>7}  "
+        f"{'nvblox_cold_ms':>14}  {'nvblox_gb':>9}  {'cold_x':>8}"
+    )
     for r in results:
         vs = r["voxel_size_m"]
         fv = r.get("fvdb", {})
         nv = r.get("nvblox", {})
         if fv.get("ok"):
             dirty_ms = fv.get("esdf_warm_dirty_ms_median", -1.0)
-            dirty_str = f"{dirty_ms * 1000:14.0f}μs" if dirty_ms > 0 and dirty_ms < 1.0 \
-                else f"{dirty_ms:>14.2f}"
-            fv_str = (f"{fv['esdf_n_voxels']:>12,}  "
-                      f"{fv['esdf_cold_ms']:>13.1f}  "
-                      f"{fv['esdf_warm_ms_median']:>13.1f}  "
-                      f"{dirty_str}  "
-                      f"{fv['peak_torch_gb']:>7.2f}")
+            dirty_str = f"{dirty_ms * 1000:14.0f}μs" if dirty_ms > 0 and dirty_ms < 1.0 else f"{dirty_ms:>14.2f}"
+            fv_str = (
+                f"{fv['esdf_n_voxels']:>12,}  "
+                f"{fv['esdf_cold_ms']:>13.1f}  "
+                f"{fv['esdf_warm_ms_median']:>13.1f}  "
+                f"{dirty_str}  "
+                f"{fv['peak_torch_gb']:>7.2f}"
+            )
         else:
             fv_str = f"{'OOM':>12}  {'--':>13}  {'--':>13}  {'--':>14}  {'--':>7}"
         if nv.get("ok"):
@@ -391,11 +413,13 @@ def _format_scale_table(results: list[dict[str, Any]]) -> str:
         else:
             fail = nv.get("failure", "")
             fail_str = str(fail)
-            looks_oom = ("OOM" in fail_str.upper()
-                         or "OutOfMemory" in fail_str
-                         or "cudaMalloc" in fail_str
-                         or "bad_alloc" in fail_str
-                         or "out of memory" in fail_str.lower())
+            looks_oom = (
+                "OOM" in fail_str.upper()
+                or "OutOfMemory" in fail_str
+                or "cudaMalloc" in fail_str
+                or "bad_alloc" in fail_str
+                or "out of memory" in fail_str.lower()
+            )
             if looks_oom:
                 nv_str = f"{'OOM':>14}  {'--':>9}  {'fvdb∞':>8}"
             elif "skipped" in fail_str.lower():
@@ -408,8 +432,7 @@ def _format_scale_table(results: list[dict[str, Any]]) -> str:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--root", required=True,
-                    help="Path to Mai City root (contains bin/sequences/.../velodyne)")
+    ap.add_argument("--root", required=True, help="Path to Mai City root (contains bin/sequences/.../velodyne)")
     ap.add_argument("--sequence", default="00")
     ap.add_argument("--n-frames", type=int, default=100)
     # Single-config mode (backwards compatible):
@@ -417,17 +440,30 @@ def main() -> None:
     ap.add_argument("--truncation", type=float, default=None)
     ap.add_argument("--max-distance", type=float, default=None)
     # Scale-sweep mode (preferred for the paper's scale-ceiling figure):
-    ap.add_argument("--voxel-sizes-m", type=float, nargs="+", default=None,
-                    help="Sweep over a list of voxel sizes. Truncation and "
-                         "max_distance default to fixed multiples (3x and "
-                         "10x) of each voxel size.")
-    ap.add_argument("--trunc-voxel-multiplier", type=float, default=3.0,
-                    help="In sweep mode: truncation = this × voxel_size")
-    ap.add_argument("--max-distance-voxel-multiplier", type=float, default=10.0,
-                    help="In sweep mode: max_distance = this × voxel_size")
-    ap.add_argument("--esdf-warm-calls", type=int, default=5,
-                    help="Number of warm (idempotent) ESDF calls to time "
-                         "after the cold (first) call.")
+    ap.add_argument(
+        "--voxel-sizes-m",
+        type=float,
+        nargs="+",
+        default=None,
+        help="Sweep over a list of voxel sizes. Truncation and "
+        "max_distance default to fixed multiples (3x and "
+        "10x) of each voxel size.",
+    )
+    ap.add_argument(
+        "--trunc-voxel-multiplier", type=float, default=3.0, help="In sweep mode: truncation = this × voxel_size"
+    )
+    ap.add_argument(
+        "--max-distance-voxel-multiplier",
+        type=float,
+        default=10.0,
+        help="In sweep mode: max_distance = this × voxel_size",
+    )
+    ap.add_argument(
+        "--esdf-warm-calls",
+        type=int,
+        default=5,
+        help="Number of warm (idempotent) ESDF calls to time after the cold (first) call.",
+    )
     ap.add_argument("--skip-nvblox", action="store_true")
     ap.add_argument("--json-out", type=Path, default=None)
     args = ap.parse_args()
@@ -436,40 +472,47 @@ def main() -> None:
     if args.voxel_sizes_m is not None:
         configs = []
         for vs in args.voxel_sizes_m:
-            configs.append({
-                "voxel_size": float(vs),
-                "truncation":  float(vs) * args.trunc_voxel_multiplier,
-                "max_distance": float(vs) * args.max_distance_voxel_multiplier,
-            })
+            configs.append(
+                {
+                    "voxel_size": float(vs),
+                    "truncation": float(vs) * args.trunc_voxel_multiplier,
+                    "max_distance": float(vs) * args.max_distance_voxel_multiplier,
+                }
+            )
     else:
         # Single-config back-compat.
         if args.voxel_size is None or args.truncation is None or args.max_distance is None:
-            raise SystemExit("Either --voxel-sizes-m or all of --voxel-size "
-                             "/ --truncation / --max-distance must be set")
-        configs = [{
-            "voxel_size": args.voxel_size,
-            "truncation": args.truncation,
-            "max_distance": args.max_distance,
-        }]
+            raise SystemExit(
+                "Either --voxel-sizes-m or all of --voxel-size / --truncation / --max-distance must be set"
+            )
+        configs = [
+            {
+                "voxel_size": args.voxel_size,
+                "truncation": args.truncation,
+                "max_distance": args.max_distance,
+            }
+        ]
 
     print(f"[load] Mai City seq={args.sequence} n_frames={args.n_frames}")
     scene = load_mai_city_scene(
-        root_dir=args.root, sequence=args.sequence,
+        root_dir=args.root,
+        sequence=args.sequence,
         max_frames=args.n_frames,
     )
-    print(f"[load] done. {scene.n_frames} frames, "
-          f"{scene.total_points / 1e6:.2f} M points total")
+    print(f"[load] done. {scene.n_frames} frames, {scene.total_points / 1e6:.2f} M points total")
 
     results: list[dict[str, Any]] = []
     for cfg in configs:
-        results.append(_run_one_config(
-            scene,
-            voxel_size=cfg["voxel_size"],
-            truncation=cfg["truncation"],
-            max_distance=cfg["max_distance"],
-            esdf_warm_calls=args.esdf_warm_calls,
-            skip_nvblox=args.skip_nvblox,
-        ))
+        results.append(
+            _run_one_config(
+                scene,
+                voxel_size=cfg["voxel_size"],
+                truncation=cfg["truncation"],
+                max_distance=cfg["max_distance"],
+                esdf_warm_calls=args.esdf_warm_calls,
+                skip_nvblox=args.skip_nvblox,
+            )
+        )
 
     print("")
     print(_format_scale_table(results))
@@ -477,16 +520,20 @@ def main() -> None:
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         with args.json_out.open("w") as f:
-            json.dump({
-                "config": {
-                    "sequence": args.sequence,
-                    "n_frames": args.n_frames,
-                    "esdf_warm_calls": args.esdf_warm_calls,
-                    "trunc_voxel_multiplier": args.trunc_voxel_multiplier,
-                    "max_distance_voxel_multiplier": args.max_distance_voxel_multiplier,
+            json.dump(
+                {
+                    "config": {
+                        "sequence": args.sequence,
+                        "n_frames": args.n_frames,
+                        "esdf_warm_calls": args.esdf_warm_calls,
+                        "trunc_voxel_multiplier": args.trunc_voxel_multiplier,
+                        "max_distance_voxel_multiplier": args.max_distance_voxel_multiplier,
+                    },
+                    "results": results,
                 },
-                "results": results,
-            }, f, indent=2)
+                f,
+                indent=2,
+            )
         print(f"\nWrote {args.json_out}")
 
 

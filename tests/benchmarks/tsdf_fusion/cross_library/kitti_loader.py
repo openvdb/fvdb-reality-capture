@@ -49,11 +49,11 @@ class KittiScene:
     drivers can swap one for the other.
     """
 
-    points_per_frame: List[np.ndarray]      # length n_frames, each [N_i, 3] fp32 world-frame
-    sensor_origins: np.ndarray              # [n_frames, 3] fp32 world-frame Velodyne positions
-    cam_to_world: np.ndarray                # [n_frames, 4, 4] fp32 Velodyne->world poses
-                                            # (NOT cam0->world; named for compatibility
-                                            # with the bench drivers that expect this attr)
+    points_per_frame: List[np.ndarray]  # length n_frames, each [N_i, 3] fp32 world-frame
+    sensor_origins: np.ndarray  # [n_frames, 3] fp32 world-frame Velodyne positions
+    cam_to_world: np.ndarray  # [n_frames, 4, 4] fp32 Velodyne->world poses
+    # (NOT cam0->world; named for compatibility
+    # with the bench drivers that expect this attr)
 
     @property
     def n_frames(self) -> int:
@@ -71,8 +71,7 @@ def _read_kitti_poses(path: str) -> np.ndarray:
     if raw.ndim == 1:
         raw = raw.reshape(1, -1)
     if raw.shape[1] != 12:
-        raise ValueError(
-            f"expected 12 floats per line in {path!r}, got {raw.shape[1]}")
+        raise ValueError(f"expected 12 floats per line in {path!r}, got {raw.shape[1]}")
     poses = np.eye(4, dtype=np.float32)[None].repeat(raw.shape[0], axis=0)
     poses[:, :3, :] = raw.reshape(-1, 3, 4)
     return poses
@@ -93,8 +92,7 @@ def _read_kitti_calib_tr(calib_path: str) -> np.ndarray:
             after_colon = line.split(":", 1)[1].strip()
             vals = np.fromstring(after_colon, dtype=np.float32, sep=" ")
             if vals.size != 12:
-                raise ValueError(
-                    f"calib Tr in {calib_path!r}: expected 12 floats, got {vals.size}")
+                raise ValueError(f"calib Tr in {calib_path!r}: expected 12 floats, got {vals.size}")
             T = np.eye(4, dtype=np.float32)
             T[:3, :] = vals.reshape(3, 4)
             return T
@@ -145,26 +143,26 @@ def load_kitti_scene(
         raise FileNotFoundError(
             f"KITTI sequence velodyne dir missing: {seq_dir!r}\n"
             f"Extract data_odometry_velodyne.zip into {root_dir!r} so that "
-            f"{root_dir!r}/dataset/sequences/{sequence}/velodyne/ exists.")
+            f"{root_dir!r}/dataset/sequences/{sequence}/velodyne/ exists."
+        )
     if not os.path.isfile(calib_path):
         raise FileNotFoundError(
-            f"KITTI calib missing: {calib_path!r}\n"
-            f"Extract data_odometry_calib.zip into the same root.")
+            f"KITTI calib missing: {calib_path!r}\nExtract data_odometry_calib.zip into the same root."
+        )
     if not os.path.isfile(poses_path):
         raise FileNotFoundError(
             f"KITTI poses missing: {poses_path!r}\n"
             f"Sequences 11-21 are the test set with no published poses; "
             f"only 00-10 are usable for benchmarking. Extract "
-            f"data_odometry_poses.zip into the same root.")
+            f"data_odometry_poses.zip into the same root."
+        )
 
-    bin_files = sorted(
-        f for f in os.listdir(seq_dir)
-        if f.endswith(".bin") and f[:-4].isdigit())
+    bin_files = sorted(f for f in os.listdir(seq_dir) if f.endswith(".bin") and f[:-4].isdigit())
     if not bin_files:
         raise FileNotFoundError(f"No `.bin` velodyne files found in {seq_dir!r}")
 
-    Tr = _read_kitti_calib_tr(calib_path)              # [4, 4] velo->cam0
-    cam_poses = _read_kitti_poses(poses_path)          # [N, 4, 4] cam0->world
+    Tr = _read_kitti_calib_tr(calib_path)  # [4, 4] velo->cam0
+    cam_poses = _read_kitti_poses(poses_path)  # [N, 4, 4] cam0->world
 
     if cam_poses.shape[0] != len(bin_files):
         # Some KITTI mirrors include a final trailing pose; trim if so.
@@ -173,7 +171,8 @@ def load_kitti_scene(
         else:
             raise ValueError(
                 f"frame/pose count mismatch in seq {sequence!r}: "
-                f"{len(bin_files)} velodyne files vs {cam_poses.shape[0]} poses")
+                f"{len(bin_files)} velodyne files vs {cam_poses.shape[0]} poses"
+            )
 
     keep_idxs = list(range(0, len(bin_files), stride))
     if max_frames is not None:
@@ -184,13 +183,11 @@ def load_kitti_scene(
     velo_to_world = np.empty((len(keep_idxs), 4, 4), dtype=np.float32)
 
     for out_i, frame_i in enumerate(keep_idxs):
-        pts_velo = _read_velodyne_bin(
-            os.path.join(seq_dir, bin_files[frame_i]),
-            max_points=max_points_per_frame)
+        pts_velo = _read_velodyne_bin(os.path.join(seq_dir, bin_files[frame_i]), max_points=max_points_per_frame)
 
         # Compose Velodyne -> world transform:
         #   p_world = T_cam_world @ Tr @ p_velo
-        T_v2w = cam_poses[frame_i] @ Tr     # [4, 4]
+        T_v2w = cam_poses[frame_i] @ Tr  # [4, 4]
         R = T_v2w[:3, :3]
         t = T_v2w[:3, 3]
         pts_world = (pts_velo @ R.T) + t[None, :]
@@ -201,12 +198,13 @@ def load_kitti_scene(
     return KittiScene(
         points_per_frame=points_per_frame,
         sensor_origins=sensor_origins,
-        cam_to_world=velo_to_world,    # named for bench-driver compat
+        cam_to_world=velo_to_world,  # named for bench-driver compat
     )
 
 
 if __name__ == "__main__":
     import argparse
+
     p = argparse.ArgumentParser()
     p.add_argument("root_dir", help="path to extracted KITTI/ (the one with dataset/ inside)")
     p.add_argument("--sequence", default="00")
@@ -215,13 +213,15 @@ if __name__ == "__main__":
     p.add_argument("--max-points-per-frame", type=int, default=None)
     args = p.parse_args()
     scene = load_kitti_scene(
-        args.root_dir, sequence=args.sequence,
-        max_frames=args.max_frames, stride=args.stride,
-        max_points_per_frame=args.max_points_per_frame)
+        args.root_dir,
+        sequence=args.sequence,
+        max_frames=args.max_frames,
+        stride=args.stride,
+        max_points_per_frame=args.max_points_per_frame,
+    )
     print(f"sequence={args.sequence!r}")
     print(f"  n_frames: {scene.n_frames}")
     print(f"  total points: {scene.total_points:,}")
     print(f"  avg points/frame: {scene.total_points / scene.n_frames:,.0f}")
     print(f"  trajectory extent: {np.ptp(scene.sensor_origins, axis=0)} m")
-    print(f"  trajectory length (approx): "
-          f"{np.linalg.norm(np.diff(scene.sensor_origins, axis=0), axis=1).sum():.1f} m")
+    print(f"  trajectory length (approx): {np.linalg.norm(np.diff(scene.sensor_origins, axis=0), axis=1).sum():.1f} m")
