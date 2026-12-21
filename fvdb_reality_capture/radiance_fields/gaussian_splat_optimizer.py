@@ -267,8 +267,11 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
     optimization. The tools here mostly follow the algorithm in the original Gaussian Splatting paper
     (https://arxiv.org/abs/2308.04079).
 
-    .. note:: You should not call the constructor of this class directly. Instead use :func:`from_model_and_config`
-              or :func:`from_state_dict`.
+    To control split offsets, call ``torch.manual_seed(seed)`` before creating the optimizer. The optimizer
+    reads ``torch.initial_seed()`` from the default CPU generator once at construction. Reseeding the CPU
+    generator later or calling ``torch.cuda.manual_seed(seed)`` at any time has no effect on these offsets.
+
+    .. note:: Use :func:`from_model_and_scene` or :func:`from_state_dict` to create the optimizer.
 
     """
 
@@ -287,8 +290,7 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         """
         Create a new ``GaussianSplatOptimizer`` instance from a model, optimizer and a config.
 
-        .. note:: You should not call this constructor directly.  Instead use :func:`from_model_and_config`
-                  or :func:`from_state_dict`.
+        .. note:: Use :func:`from_model_and_scene` or :func:`from_state_dict` to create the optimizer.
 
         Args:
             model (GaussianSplat3d): The ``GaussianSplat3d`` model to optimize.
@@ -302,7 +304,7 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         """
         if _private is not self.__PRIVATE__:
             raise RuntimeError(
-                "GaussianSplatOptimizer must be created using from_model_and_config() or from_state_dict()"
+                "GaussianSplatOptimizer must be created using from_model_and_scene() or from_state_dict()"
             )
         self._logger = logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
 
@@ -1072,123 +1074,6 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         # older Gaussians.
         safe_opacities = self._model.opacities[indices].clamp(min=eps, max=1.0 - eps)
         return torch.logit(1.0 - torch.sqrt(1.0 - safe_opacities))
-
-    @torch.no_grad()
-    def _compute_duplicated_gaussians(self, duplication_indices: torch.Tensor) -> dict[str, torch.Tensor]:
-        """
-        Compute the new Gaussians to add by duplicating the Gaussians at the given indices.
-
-        Returns a dictionary containing the new Gaussians to add with keys:
-
-        * ``"means"``: The means of the new Gaussians of shape ``[(D-1)*M, 3]`` where ``D`` is the duplication
-        factor and ``M`` is the number of duplicated Gaussians.
-        * ``"quats"``: The quaternions of the new Gaussians of shape ``[(D-1)*M, 4]``.
-        * ``"log_scales"``: The log scales of the new Gaussians of shape ``[(D-1)*M, 3]``.
-        * ``"logit_opacities"``: The logit opacities of the new Gaussians of shape ``[(D-1)*M]``.
-        * ``"sh0"``: The SH0 coefficients of the new Gaussians of shape ``[(D-1)*M, 1, 3]``.
-        * ``"shN"``: The SHN coefficients of the new Gaussians of shape ``[(D-1)*M, K-1, 3]``.
-
-        Args:
-            duplication_indices (torch.Tensor): A 1D tensor of indices indicating which Gaussians to duplicate.
-
-        Returns:
-            duplicated_gaussian_parameters (dict[str, torch.Tensor]): A dictionary containing the new Gaussians to add.
-
-        """
-        duplication_factor = self._config.insertion_duplication_factor
-        if duplication_factor < 2:
-            raise ValueError("duplication_factor must be >= 2")
-
-        if duplication_indices.numel() == 0:
-            return {
-                "means": torch.empty((0, 3), device=self._model.device),
-                "quats": torch.empty((0, 4), device=self._model.device),
-                "log_scales": torch.empty((0, 3), device=self._model.device),
-                "logit_opacities": torch.empty((0,), device=self._model.device),
-                "sh0": torch.empty((0, 1, 3), device=self._model.device),
-                "shN": torch.empty((0, self._model.shN.shape[1], 3), device=self._model.device),
-            }
-
-        num_new_gaussians = duplication_factor - 1  # We already have one copy of each Gaussian in the model
-
-        means_to_add = self._model.means[duplication_indices].repeat(num_new_gaussians, 1)  # [(D-1)*M, 3]
-        log_scales_to_add = self._model.log_scales[duplication_indices].repeat(num_new_gaussians, 1)  # [(D-1)*M, 3]
-        quats_to_add = self._model.quats[duplication_indices].repeat(num_new_gaussians, 1)  # [(D-1)*M, 4]
-        sh0_to_add = self._model.sh0[duplication_indices].repeat(num_new_gaussians, 1, 1)  # [(D-1)*M, 1, 3]
-        shN_to_add = self._model.shN[duplication_indices].repeat(num_new_gaussians, 1, 1)  # [(D-1)*M, K-1, 3]
-
-        if self._config.opacity_updates_use_revised_formulation:
-            logit_opacities_to_add = self._compute_revised_opacities(duplication_indices)  # [M,]
-            logit_opacities_to_add = logit_opacities_to_add.repeat(num_new_gaussians)  # [(D-1)*M,]
-        else:
-            logit_opacities_to_add = self._model.logit_opacities[duplication_indices].repeat(
-                num_new_gaussians
-            )  # [(D-1)*M,]
-
-        return {
-            "means": means_to_add,
-            "quats": quats_to_add,
-            "log_scales": log_scales_to_add,
-            "logit_opacities": logit_opacities_to_add,
-            "sh0": sh0_to_add,
-            "shN": shN_to_add,
-        }
-
-    @torch.no_grad()
-    def _compute_split_gaussians(self, split_indices: torch.Tensor) -> dict[str, torch.Tensor]:
-        """
-        Compute the new Gaussians to add by splitting the Gaussians at the given indices.
-
-        Returns a dictionary containing the new Gaussians to add with keys:
-
-        - ``"means"``: The means of the new Gaussians of shape ``[S*M, 3]`` where ``S`` is the split factor
-        and ``M`` is the number of split Gaussians.
-        - ``"quats"``: The quaternions of the new Gaussians of shape ``[S*M, 4]``.
-        - ``"log_scales"``: The log scales of the new Gaussians of shape ``[S*M, 3]``.
-        - ``"logit_opacities"``: The logit opacities of the new Gaussians of shape ``[S*M]``.
-        - ``"sh0"``: The SH0 coefficients of the new Gaussians of shape ``[S*M, 1, 3]``.
-        - ``"shN"``: The SHN coefficients of the new Gaussians of shape ``[S*M, K-1, 3]``.
-
-        Args:
-            split_indices (torch.Tensor): A 1D tensor of indices indicating which Gaussians to split.
-
-        Returns:
-            dict[str, torch.Tensor]: A dictionary containing the new Gaussians to add.
-
-        """
-        if split_indices.numel() == 0:
-            return {
-                "means": torch.empty((0, 3), device=self._model.device),
-                "quats": torch.empty((0, 4), device=self._model.device),
-                "log_scales": torch.empty((0, 3), device=self._model.device),
-                "logit_opacities": torch.empty((0,), device=self._model.device),
-                "sh0": torch.empty((0, 1, 3), device=self._model.device),
-                "shN": torch.empty((0, self._model.shN.shape[1], 3), device=self._model.device),
-            }
-        split_factor = self._config.insertion_split_factor
-        if split_factor < 2:
-            raise ValueError("split_factor must be >= 2")
-
-        split_keys = self._gaussian_keys[split_indices].repeat(split_factor, 1)
-        means_to_add, log_scales_to_add = self._compute_split_means_and_log_scales(split_indices, split_keys)
-        quats_to_add = self._model.quats[split_indices].repeat(split_factor, 1)  # [S*M, 4]
-        sh0_to_add = self._model.sh0[split_indices].repeat(split_factor, 1, 1)  # [S*M, 1, 3]
-        shN_to_add = self._model.shN[split_indices].repeat(split_factor, 1, 1)  # [S*M, K-1, 3]
-
-        if self._config.opacity_updates_use_revised_formulation:
-            logit_opacities_to_add = self._compute_revised_opacities(split_indices)  # [M,]
-            logit_opacities_to_add = logit_opacities_to_add.repeat(split_factor)  # [S*M]
-        else:
-            logit_opacities_to_add = self._model.logit_opacities[split_indices].repeat(split_factor)  # [S*M]
-
-        return {
-            "means": means_to_add,
-            "quats": quats_to_add,
-            "log_scales": log_scales_to_add,
-            "logit_opacities": logit_opacities_to_add,
-            "sh0": sh0_to_add,
-            "shN": shN_to_add,
-        }
 
     @torch.no_grad()
     def _compute_split_means_and_log_scales(

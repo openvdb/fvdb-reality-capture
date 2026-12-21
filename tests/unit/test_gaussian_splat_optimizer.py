@@ -12,6 +12,7 @@ from parameterized import parameterized
 
 import fvdb_reality_capture as frc
 from fvdb_reality_capture import GaussianSplat3d
+from fvdb_reality_capture.radiance_fields._private.split_randomness import update_child_keys_
 from tests.unit.common import GettysburgGaussianSplatTestCase
 
 
@@ -59,10 +60,23 @@ class GaussianSplatOptimizerBatchSizeTests(unittest.TestCase):
 
 
 class GaussianSplatOptimizerRefinementRemappingTests(unittest.TestCase):
-    def test_sorted_refinement_matches_two_pass_reference(self):
+    def setUp(self):
+        self.seed = 1234
         num_gaussians = 8
+        self.duplication_indices = torch.tensor([2, 5])
+        self.split_indices = torch.tensor([4, 6])
+        rows = torch.arange(num_gaussians)
+        self.is_duplicated = torch.isin(rows, self.duplication_indices)
+        self.is_split = torch.isin(rows, self.split_indices)
+        self.is_deleted = rows == 1
+        self.kept_indices = rows[~(self.is_split | self.is_deleted)]
+
+        # Identity rotations let us compute split positions directly from the sampled offsets.
+        quats = torch.arange(num_gaussians * 4, dtype=torch.float32).reshape(num_gaussians, 4) + 1.0
+        quats[self.split_indices] = torch.tensor([1.0, 0.0, 0.0, 0.0])
+
         # Give the y axis a larger extent so that shared and per-axis bounds produce different Morton orders.
-        model = GaussianSplat3d.from_tensors(
+        self.model = GaussianSplat3d.from_tensors(
             means=torch.tensor(
                 [
                     [0.8, 0.1, 0.3],
@@ -75,119 +89,99 @@ class GaussianSplatOptimizerRefinementRemappingTests(unittest.TestCase):
                     [0.3, 0.6, 0.4],
                 ]
             ),
-            quats=torch.arange(num_gaussians * 4, dtype=torch.float32).reshape(num_gaussians, 4) + 1.0,
+            quats=quats,
             log_scales=torch.linspace(-5.0, -2.0, num_gaussians * 3).reshape(num_gaussians, 3),
             logit_opacities=torch.linspace(-2.0, 2.0, num_gaussians),
             sh0=torch.arange(num_gaussians * 3, dtype=torch.float32).reshape(num_gaussians, 1, 3),
             shN=torch.arange(num_gaussians * 18, dtype=torch.float32).reshape(num_gaussians, 6, 3),
             accumulate_mean_2d_gradients=True,
         )
-        model.requires_grad = True
+        self.model.requires_grad = True
 
-        class _Scene:
-            @staticmethod
-            def spatial_scale(_mode):
-                return 1.0
+    @staticmethod
+    def _gradients_and_moments(optimizer: frc.radiance_fields.GaussianSplatOptimizer) -> dict[str, torch.Tensor]:
+        tensors = {}
+        for param_group in optimizer._optimizer.param_groups:
+            name = param_group["name"]
+            param = param_group["params"][0]
+            tensors[f"{name}.grad"] = param.grad
+            for moment in ("exp_avg", "exp_avg_sq"):
+                tensors[f"{name}.{moment}"] = optimizer._optimizer.state[param][moment]
+        return tensors
 
+    def _reference_refinement(
+        self, config: frc.radiance_fields.GaussianSplatOptimizerConfig
+    ) -> tuple[dict[str, torch.Tensor], torch.Tensor, torch.Tensor]:
+        # Append all children before sorting. On the first refinement, parent keys equal row indices.
+        duplicate_keys = self.duplication_indices.repeat(config.insertion_duplication_factor - 1, 1)
+        split_keys = self.split_indices.repeat(config.insertion_split_factor, 1)
+        source_indices = torch.cat([self.kept_indices, duplicate_keys.flatten(), split_keys.flatten()])
+        params = {
+            name: getattr(self.model, name).detach()[source_indices]
+            for name in ("means", "quats", "log_scales", "logit_opacities", "sh0", "shN")
+        }
+
+        offsets = torch.empty((*split_keys.shape, 3))
+        update_child_keys_(duplicate_keys, self.seed, step=0)
+        update_child_keys_(split_keys, self.seed, step=0, noise=offsets)
+        keys = torch.cat([self.kept_indices, duplicate_keys.flatten(), split_keys.flatten()])
+
+        split_rows = slice(-split_keys.numel(), None)
+        scales = params["log_scales"][split_rows].exp()
+        params["means"][split_rows] += offsets.flatten(0, 1) * scales
+        params["log_scales"][split_rows] = torch.log(scales / (0.8 * config.insertion_split_factor))
+        if config.opacity_updates_use_revised_formulation:
+            new_logits = params["logit_opacities"][len(self.kept_indices) :]
+            new_logits.copy_(torch.logit(1.0 - torch.sqrt(1.0 - new_logits.sigmoid())))
+
+        if config.post_refinement_sort:
+            bbox_min, bbox_max = torch.aminmax(params["means"], dim=0)
+            normalized_means = (params["means"] - bbox_min) / (bbox_max - bbox_min)
+            codes = morton((normalized_means * ((1 << 21) - 1)).to(torch.int32))
+            sort_indices = torch.argsort(codes)
+        else:
+            sort_indices = torch.arange(len(keys))
+        return params, keys, sort_indices
+
+    @parameterized.expand([(sort, revised) for sort in (False, True) for revised in (False, True)])
+    def test_refinement_matches_two_pass_reference(self, post_refinement_sort, revised_opacities):
+        scene = Mock(spec=frc.sfm_scene.SfmScene)
+        scene.spatial_scale.return_value = 1.0
         config = frc.radiance_fields.GaussianSplatOptimizerConfig(
             insertion_duplication_factor=3,
             insertion_split_factor=3,
-            opacity_updates_use_revised_formulation=True,
-            post_refinement_sort=True,
-            reset_opacities_every_n_refinements=-1,
-            use_scales_for_deletion_after_n_refinements=100,
+            opacity_updates_use_revised_formulation=revised_opacities,
+            post_refinement_sort=post_refinement_sort,
         )
-        optimizer = frc.radiance_fields.GaussianSplatOptimizer.from_model_and_scene(model, _Scene(), config)
+        # Seed only the CPU generator and restore its state before refinement.
+        with torch.random.fork_rng(devices=[]):
+            torch.default_generator.manual_seed(self.seed)
+            optimizer = frc.radiance_fields.GaussianSplatOptimizer.from_model_and_scene(self.model, scene, config)
 
-        # Initialize Adam, then make every gradient and moment entry identifiable by its source row.
-        for group_index, param_group in enumerate(optimizer._optimizer.param_groups):
+        # Initialize Adam without moving the parameters, then label each gradient and moment by its source row.
+        for param_group in optimizer._optimizer.param_groups:
             param = param_group["params"][0]
-            param.grad = torch.ones_like(param)
+            param.grad = torch.zeros_like(param)
         optimizer.step()
-        for group_index, param_group in enumerate(optimizer._optimizer.param_groups):
-            param = param_group["params"][0]
-            param.grad = torch.arange(param.numel(), dtype=param.dtype).reshape(param.shape) + group_index * 1_000
-            for state_index, state_name in enumerate(("exp_avg", "exp_avg_sq")):
-                state = optimizer._optimizer.state[param][state_name]
-                state.copy_(
-                    torch.arange(state.numel(), dtype=state.dtype).reshape(state.shape)
-                    + group_index * 10_000
-                    + state_index * 100_000
-                )
 
-        duplication_indices = torch.tensor([2, 5])
-        split_indices = torch.tensor([4])
-        deletion_indices = torch.tensor([1])
-        is_duplicated = torch.zeros(num_gaussians, dtype=torch.bool)
-        is_duplicated[duplication_indices] = True
-        is_split = torch.zeros(num_gaussians, dtype=torch.bool)
-        is_split[split_indices] = True
-        is_deleted = torch.zeros(num_gaussians, dtype=torch.bool)
-        is_deleted[deletion_indices] = True
-        kept_indices = torch.where(~(is_split | is_deleted))[0]
+        unsorted_parameters, unsorted_keys, sort_indices = self._reference_refinement(config)
+        num_new_gaussians = len(unsorted_keys) - len(self.kept_indices)
+        expected_state = {}
+        for i, (name, tensor) in enumerate(self._gradients_and_moments(optimizer).items(), start=1):
+            tensor.copy_(torch.arange(tensor.numel(), dtype=tensor.dtype).reshape_as(tensor) + i * 1_000)
+            new_rows = tensor.new_zeros((num_new_gaussians, *tensor.shape[1:]))
+            expected_state[name] = torch.cat([tensor[self.kept_indices], new_rows])[sort_indices]
 
-        old_parameters = {
-            name: getattr(model, name).detach().clone()
-            for name in ("means", "quats", "log_scales", "logit_opacities", "sh0", "shN")
-        }
-        old_gradients = {name: getattr(model, name).grad.detach().clone() for name in old_parameters}
-        old_optimizer_state = {
-            param_group["name"]: {
-                state_name: optimizer._optimizer.state[param_group["params"][0]][state_name].detach().clone()
-                for state_name in ("exp_avg", "exp_avg_sq")
-            }
-            for param_group in optimizer._optimizer.param_groups
-        }
-
-        # Reproduce the old compact/append-then-sort path as a correctness oracle.
-        torch.manual_seed(1234)
-        duplicated_gaussians = optimizer._compute_duplicated_gaussians(duplication_indices)
-        split_gaussians = optimizer._compute_split_gaussians(split_indices)
-        unsorted_parameters = {
-            name: torch.cat(
-                [old_parameters[name][kept_indices], duplicated_gaussians[name], split_gaussians[name]], dim=0
-            )
-            for name in old_parameters
-        }
-        bbox_min = torch.min(unsorted_parameters["means"], dim=0).values
-        bbox_max = torch.max(unsorted_parameters["means"], dim=0).values
-        normalized_means = (unsorted_parameters["means"] - bbox_min) / (bbox_max - bbox_min)
-        codes = morton((normalized_means * ((1 << 21) - 1)).to(torch.int32))
-        sort_indices = torch.argsort(codes)
-        expected_parameters = {name: param[sort_indices] for name, param in unsorted_parameters.items()}
-
-        num_new_gaussians = duplicated_gaussians["means"].shape[0] + split_gaussians["means"].shape[0]
-        expected_gradients = {
-            name: torch.cat([old_gradients[name][kept_indices], torch.zeros_like(param[-num_new_gaussians:])], dim=0)[
-                sort_indices
-            ]
-            for name, param in unsorted_parameters.items()
-        }
-        expected_optimizer_state = {
-            name: {
-                state_name: torch.cat(
-                    [state[kept_indices], torch.zeros_like(expected_parameters[name][-num_new_gaussians:])], dim=0
-                )[sort_indices]
-                for state_name, state in states.items()
-            }
-            for name, states in old_optimizer_state.items()
-        }
-
-        torch.manual_seed(1234)
         with (
-            patch.object(optimizer, "_compute_insertion_masks", return_value=(is_duplicated, is_split)),
-            patch.object(optimizer, "_compute_deletion_mask", return_value=is_deleted),
+            patch.object(optimizer, "_compute_insertion_masks", return_value=(self.is_duplicated, self.is_split)),
+            patch.object(optimizer, "_compute_deletion_mask", return_value=self.is_deleted),
         ):
             optimizer.refine(zero_gradients=False)
 
-        for name, expected in expected_parameters.items():
-            torch.testing.assert_close(getattr(model, name), expected)
-            torch.testing.assert_close(getattr(model, name).grad, expected_gradients[name])
-        for param_group in optimizer._optimizer.param_groups:
-            name = param_group["name"]
-            state = optimizer._optimizer.state[param_group["params"][0]]
-            for state_name in ("exp_avg", "exp_avg_sq"):
-                torch.testing.assert_close(state[state_name], expected_optimizer_state[name][state_name])
+        torch.testing.assert_close(optimizer._gaussian_keys, unsorted_keys[sort_indices])
+        torch.testing.assert_close(self._gradients_and_moments(optimizer), expected_state)
+        for name, param in unsorted_parameters.items():
+            torch.testing.assert_close(getattr(self.model, name), param[sort_indices])
 
 
 class GaussianSplatOptimizerTests(GettysburgGaussianSplatTestCase, unittest.TestCase):
