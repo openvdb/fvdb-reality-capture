@@ -19,6 +19,7 @@ organised by dataset and workload:
 | `bench_esdf_replica.py`         | Replica            | ESDF scale sweep                                |
 | `bench_kitti.py`                | KITTI Odometry     | LiDAR TSDF                                      |
 | `bench_esdf_kitti.py`           | KITTI Odometry     | LiDAR ESDF                                      |
+| `bench_esdf_streaming.py`       | KITTI / Mai City   | Per-frame ESDF upkeep: full, incremental, dirty mask |
 | `bench_occupancy_kitti.py`      | KITTI Odometry     | LiDAR occupancy                                 |
 | `bench_decay_kitti.py`          | KITTI Odometry     | Dynamic-scene decay-and-prune                   |
 | `bench_mai_city.py`             | Mai City (LiDAR)   | LiDAR TSDF, fvdb vs VDBFusion vs nvblox         |

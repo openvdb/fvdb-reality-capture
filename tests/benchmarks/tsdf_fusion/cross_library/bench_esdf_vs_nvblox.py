@@ -158,12 +158,12 @@ def _run_fvdb(
         warm_samples.append((time.perf_counter() - t0) * 1000.0)
         prev_grid, prev_esdf = new_grid, new_esdf
 
-    # Warm (dirty-mask short-circuit): an all-false dirty mask
-    # triggers the Python-level cache-hit path in
-    # `compute_esdf_incremental`, which returns the previous
-    # (grid, esdf) directly without entering C++. This is the
-    # apples-to-apples equivalent of nvblox's "no dirty blocks"
-    # cache hit.
+    # Warm (all-false dirty mask): no voxel seeds the wavefront, so
+    # the sweep has nothing to propagate. The call still merges in the
+    # previous ESDF, so a changed max_distance takes effect; a caller
+    # that wants to skip it entirely checks `dirty_mask.any()` first.
+    # This is the closest equivalent of nvblox's "no dirty blocks"
+    # path. bench_esdf_streaming.py times realistic per-frame masks.
     dirty_all_false = torch.zeros(tsdf_grid.num_voxels, device=device, dtype=torch.bool)
     # Warmup.
     for _ in range(2):
