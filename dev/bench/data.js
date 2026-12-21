@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797853375166,
+  "lastUpdate": 1797867156642,
   "repoUrl": "https://github.com/openvdb/fvdb-reality-capture",
   "entries": {
     "fvdb-reality-capture Benchmark with pytest-benchmark": [
@@ -31488,6 +31488,88 @@ window.BENCHMARK_DATA = {
           {
             "name": "garden/fvdb_mcmc - PSNR",
             "value": 27.714,
+            "unit": "dB"
+          },
+          {
+            "name": "garden/fvdb_mcmc - SSIM",
+            "value": 0.8667,
+            "unit": ""
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Kushagra Shukla",
+            "username": "Kushagra481",
+            "email": "brutethelord@gmail.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "f58072b48c4a724aa68cb608e8c16d5c6f7608ea",
+          "message": "Remove pycolmap<4 bound from benchmark env (#395)\n\nFixes #314\n\nRemoves the `pycolmap<4` bound added in #313, and its comment. As noted\nin the issue, this is no longer a no-op: it moves the benchmark env from\npycolmap 3.13.0 to 4.2.1.\n\n### Import check (my machine)\nEnv: `python=3.12 cuda-version=13.4 pycolmap=4.2.1 libfaiss=1.14.3` from\nconda-forge.\n\n```\nlibfaiss   1.14.3   cuda130h64f993f_401_cuda   conda-forge\npycolmap   4.2.1    cuda_134gpl_hbb81a45_411   conda-forge\n$ python -c \"import pycolmap; print(pycolmap.__version__)\"\n4.2.1\n```\n\n### What the benchmark env resolves to\n| | pycolmap | libfaiss |\n|---|---|---|\n| before | 3.13.0 `cpu_py312` | not installed |\n| after, `CONDA_OVERRIDE_CUDA=13.0` (as in nightly.yml) | 4.2.1\n`cpu_gpl` | 1.14.3 `cpu` |\n| after, `CONDA_OVERRIDE_CUDA=13.4` | 4.2.1 `cuda_134gpl` | 1.14.3\n`cuda130` |\n\nThe nightly's 13.0 override selects the CPU build, not `cuda_134gpl`.\nThe benchmarks only use pycolmap to read COLMAP models, so I left the\noverride alone.\n\n### Further checks (CPU-only Linux container, run with Claude)\n- `faiss::IndexIVFFlat`, the symbol missing in #313, resolves in both\n4.2.1 builds, and building a vocabulary index works.\n- Synthetic 14-image reconstruction: 14/14 images registered on 3.13.0\nand 4.2.1, mean reprojection error 0.2673 vs 0.2672 px.\n- `COLMAPAdapter` returns bit-identical data on 3.13.0 and 4.2.1.\nGSplat's `Parser` matches to 1e-15.\n- `scripts/generate_benchmark_env.py --check` passes.\n\n### Still needed: GPU benchmarks\nNightlies on main passed on 15 and 16 Dec, after #392. Their results\nwith pycolmap 3.13.0:\n\n| Scene | Config | PSNR 15 Dec | PSNR 16 Dec | SSIM 15 Dec | SSIM 16 Dec\n|\n|---|---|---|---|---|---|\n| bicycle | default | 25.179 | 25.156 | 0.7450 | 0.7451 |\n| bicycle | mcmc | 25.010 | 25.004 | 0.7307 | 0.7303 |\n| bonsai | default | 32.694 | 32.520 | 0.9571 | 0.9565 |\n| bonsai | mcmc | 32.802 | 32.746 | 0.9590 | 0.9588 |\n| garden | default | 27.707 | 27.725 | 0.8656 | 0.8658 |\n| garden | mcmc | 27.715 | 27.682 | 0.8669 | 0.8666 |\n\nCould a maintainer dispatch a nightly on this branch to compare against\nthese?\n\nSigned-off-by: kushagra481 <brutethelord@gmail.com>",
+          "timestamp": "2026-12-19T02:47:25Z",
+          "url": "https://github.com/openvdb/fvdb-reality-capture/commit/f58072b48c4a724aa68cb608e8c16d5c6f7608ea"
+        },
+        "date": 1797867155131,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "bicycle/fvdb_default - PSNR",
+            "value": 25.212,
+            "unit": "dB"
+          },
+          {
+            "name": "bicycle/fvdb_default - SSIM",
+            "value": 0.7461,
+            "unit": ""
+          },
+          {
+            "name": "bicycle/fvdb_mcmc - PSNR",
+            "value": 24.966,
+            "unit": "dB"
+          },
+          {
+            "name": "bicycle/fvdb_mcmc - SSIM",
+            "value": 0.7307,
+            "unit": ""
+          },
+          {
+            "name": "bonsai/fvdb_default - PSNR",
+            "value": 32.555,
+            "unit": "dB"
+          },
+          {
+            "name": "bonsai/fvdb_default - SSIM",
+            "value": 0.9567,
+            "unit": ""
+          },
+          {
+            "name": "bonsai/fvdb_mcmc - PSNR",
+            "value": 32.801,
+            "unit": "dB"
+          },
+          {
+            "name": "bonsai/fvdb_mcmc - SSIM",
+            "value": 0.9592,
+            "unit": ""
+          },
+          {
+            "name": "garden/fvdb_default - PSNR",
+            "value": 27.634,
+            "unit": "dB"
+          },
+          {
+            "name": "garden/fvdb_default - SSIM",
+            "value": 0.8656,
+            "unit": ""
+          },
+          {
+            "name": "garden/fvdb_mcmc - PSNR",
+            "value": 27.687,
             "unit": "dB"
           },
           {
