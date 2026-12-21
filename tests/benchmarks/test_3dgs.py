@@ -13,13 +13,16 @@ import torch
 import torch.nn.functional as F
 import torch.utils.data
 import yaml
-from fvdb import CameraModel
+
+import fvdb_reality_capture.functional as frc_functional
+from fvdb_reality_capture import CameraModel
 
 # Set multiprocessing start method to 'spawn' to avoid fork() warnings with PyTorch
 # This must be done before any multiprocessing operations
 if multiprocessing.get_start_method(allow_none=True) != "spawn":
     multiprocessing.set_start_method("spawn", force=True)
 
+from fvdb_reality_capture.checkpoints import load_training_checkpoint
 from fvdb_reality_capture.radiance_fields import (
     GaussianSplatOptimizerMCMCConfig,
     GaussianSplatReconstruction,
@@ -28,6 +31,7 @@ from fvdb_reality_capture.radiance_fields import (
     GaussianSplatReconstructionWriterConfig,
     SfmDataset,
 )
+from fvdb_reality_capture.radiance_fields.checkpoint import GAUSSIAN_SPLAT_RECONSTRUCTION_METHOD
 from fvdb_reality_capture.sfm_scene import SfmScene
 from fvdb_reality_capture.transforms import Compose, DownsampleImages, NormalizeScene
 
@@ -57,7 +61,11 @@ class Benchmark3dgs:
         run_name = pathlib.Path(checkpoint_path).parent.parent.parent.name
 
         # Load the checkpoint
-        checkpoint_state = torch.load(pathlib.Path(checkpoint_path), map_location=device, weights_only=False)
+        checkpoint_state = load_training_checkpoint(
+            pathlib.Path(checkpoint_path),
+            map_location=device,
+            expected_method=GAUSSIAN_SPLAT_RECONSTRUCTION_METHOD,
+        ).state
 
         writer_config = GaussianSplatReconstructionWriterConfig(
             save_images=False,
@@ -118,12 +126,12 @@ class Benchmark3dgs:
         self.projection_mats = minibatch["projection"].to(device)  # [B, 3, 3]
         self.camera_model = CameraModel(int(minibatch["camera_model"].item()))
         self.distortion_coeffs = minibatch["distortion_coeffs"].to(device)
-        self.image = minibatch["image"]  # [B, H, W, 3]
+        self.image = minibatch["image"]  # [B, 3, H, W]
         self.mask = minibatch["mask"] if "mask" in minibatch else None
-        self.image_height, self.image_width = self.image.shape[1:3]
+        self.image_height, self.image_width = self.image.shape[-2:]
 
         # Actual pixels to compute the loss on, normalized to [0, 1]
-        self.pixels = self.image.to(device) / 255.0  # [1, H, W, 3]
+        self.pixels = self.image.to(device) / 255.0  # [B, 3, H, W]
 
         # Progressively use higher spherical harmonic degree as we optimize
         increase_sh_degree_every_step: int = int(
@@ -153,15 +161,14 @@ class Benchmark3dgs:
         )
 
     def run_render_gaussians(self):
-        # Render an image from the gaussian splats
-        # possibly using a crop of the full image
-        self.colors, self.alphas = self.runner.model.render_from_projected_gaussians(
-            self.projected_gaussians,
-            crop_width=self.image_width,
-            crop_height=self.image_height,
-            crop_origin_w=0,
-            crop_origin_h=0,
-            tile_size=self.runner.config.tile_size,
+        # Render the full image from the projected Gaussians through the stage functions, so tile
+        # intersection is timed as part of rendering on every iteration.
+        pg = self.projected_gaussians
+        tiles = frc_functional.intersect_gaussian_tiles(
+            pg.projected_gaussians, pg.opacities, tile_size=self.runner.config.tile_size
+        )
+        self.colors, self.alphas = frc_functional.rasterize_screen_space_gaussians(
+            pg.projected_gaussians, pg.render_quantities, pg.opacities, tiles
         )
 
     def run_forward(self):
@@ -170,7 +177,7 @@ class Benchmark3dgs:
 
     def run_backward(self):
         # Compute loss and backward pass with retain_graph=True to allow multiple calls
-        loss = F.l1_loss(self.colors, self.pixels)
+        loss = F.l1_loss(self.colors.permute(0, 3, 1, 2).contiguous(), self.pixels)
         loss.backward(retain_graph=True)
 
 

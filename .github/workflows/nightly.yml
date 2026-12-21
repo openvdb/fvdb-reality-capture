@@ -19,16 +19,17 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Read-only by default. Each job below is granted only what it needs, so the
+# jobs that build and run repository code do not all hold a write token and
+# the ability to request AWS credentials.
 permissions:
-  contents: write  # Required to push benchmark results to gh-pages
-  deployments: read
-  pull-requests: read
-  issues: read
-  actions: read  # Required to download artifacts from previous workflow runs
-  # Need ID token write permission to use OIDC
-  id-token: write
+  contents: read
 
 jobs:
+  versions:
+    name: Load versions
+    uses: ./.github/workflows/load-versions.yml
+
   # Get current commit hash of fvdb-core main and store in a variable
   get-fvdb-core-commit-hash:
     if: ${{ github.repository == 'openvdb/fvdb-reality-capture' }}
@@ -39,8 +40,9 @@ jobs:
       fvdb_reality_capture_commit_hash: ${{ steps.get-commit-hash.outputs.fvdb_reality_capture_commit_hash }}
       should_skip: ${{ steps.check-changes.outputs.should_skip }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: gh-pages
           path: gh-pages
 
@@ -101,30 +103,20 @@ jobs:
   # BUILD FVDB
   ##############################################################################
   start-build-runner:
+    permissions:
+      id-token: write # AWS OIDC, to start or stop the runner
     if: ${{ github.repository == 'openvdb/fvdb-reality-capture' && needs.get-fvdb-core-commit-hash.outputs.should_skip != 'true' }}
     name: Start CPU-only EC2 runner for build
-    needs: get-fvdb-core-commit-hash
-    runs-on: ubuntu-latest
-    outputs:
-      label: ${{ steps.start-build-runner.outputs.label }}
-      ec2-instance-id: ${{ steps.start-build-runner.outputs.ec2-instance-id }}
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Start EC2 runner
-        id: start-build-runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: start
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          ec2-image-id: ami-0e14a711dad782a70
-          ec2-instance-type: m6a.8xlarge
-          subnet-id: subnet-03f2320d6e6e0005b
-          security-group-id: sg-0cd08bd89d6212223
+    needs: [get-fvdb-core-commit-hash, versions]
+    uses: ./.github/workflows/start-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      instance-type: m6a.8xlarge
+      az-config: ${{ needs.versions.outputs.aws-cpu-az-config }}
   fvdb-reality-capture-build:
+    permissions:
+      contents: read
+      actions: read # download the fvdb-core wheel artifact from an earlier run
     if: ${{ github.repository == 'openvdb/fvdb-reality-capture' }}
     name: fvdb-reality-capture Build
     needs:
@@ -142,15 +134,16 @@ jobs:
       run:
         shell: bash -el {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
-          ref: ${{ github.event.inputs.branch || 'main' }}
+          ref: ${{ github.event.inputs.branch || github.sha }} # scheduled runs test the commit that triggered them, not a later main
 
       - name: Try to download existing fvdb-core wheel
         id: download_existing_wheel
         continue-on-error: true
-        uses: dawidd6/action-download-artifact@v3
+        uses: dawidd6/action-download-artifact@a92c7ae74cf1df8810783758581e485ac3aaa309 # v28
         with:
           name: fvdb-wheel-${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}
           path: fvdb-core/dist
@@ -165,7 +158,7 @@ jobs:
 
       - name: Upload downloaded fvdb wheel (make available to this run)
         if: steps.download_existing_wheel.outcome == 'success'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fvdb-wheel-${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}
           path: fvdb-core/dist/*.whl
@@ -183,7 +176,7 @@ jobs:
 
       - name: Set up fvdb-core conda env
         if: steps.download_existing_wheel.outcome == 'failure'
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
         with:
           post-cleanup: 'all'
           environment-name: fvdb_build
@@ -199,72 +192,67 @@ jobs:
 
       - name: Upload fvdb wheel
         if: steps.download_existing_wheel.outcome == 'failure'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fvdb-wheel-${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}
           path: fvdb-core/dist/*.whl
           retention-days: 30
 
   fvdb-build-stop-runner:
-    if: ${{ always() && github.repository == 'openvdb/fvdb-reality-capture' && needs.start-build-runner.result != 'skipped' }}
+    permissions:
+      id-token: write # AWS OIDC, to start or stop the runner
+    if: ${{ always() && github.repository == 'openvdb/fvdb-reality-capture' && needs.start-build-runner.result != 'skipped' && needs.start-build-runner.outputs.ec2-instance-id != '' }}
     name: Stop CPU-only EC2 runner for build
     needs:
       - start-build-runner # required to get output from the start-build-runner job
       - fvdb-reality-capture-build # required to wait when the main job is done
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Stop EC2 runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: stop
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          label: ${{ needs.start-build-runner.outputs.label }}
-          ec2-instance-id: ${{ needs.start-build-runner.outputs.ec2-instance-id }}
+    uses: ./.github/workflows/stop-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      label: ${{ needs.start-build-runner.outputs.label }}
+      ec2-instance-id: ${{ needs.start-build-runner.outputs.ec2-instance-id }}
 
 
   ##############################################################################
   # START FVDB REALITY CAPTURE BENCHMARKS GPU RUNNER
   ##############################################################################
   start-benchmarks-gpu-runner:
+    permissions:
+      id-token: write # AWS OIDC, to start or stop the runner
     if: ${{ github.repository == 'openvdb/fvdb-reality-capture' }}
     name: Start EC2 GPU runner for benchmarks
-    needs: fvdb-reality-capture-build
-    runs-on: ubuntu-latest
-    outputs:
-      label: ${{ steps.start-tests-gpu-runner.outputs.label }}
-      ec2-instance-id: ${{ steps.start-tests-gpu-runner.outputs.ec2-instance-id }}
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Start EC2 GPU runner
-        id: start-tests-gpu-runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: start
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          ec2-image-id: ami-0f5c0b65fde08ae43
-          ec2-instance-type: g6.xlarge # 4 CPU-core, L4 GPU
-          subnet-id: subnet-03f2320d6e6e0005b
-          security-group-id: sg-0cd08bd89d6212223
+    needs: [fvdb-reality-capture-build, versions]
+    uses: ./.github/workflows/start-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      instance-type: g6.xlarge # 4 CPU-core, L4 GPU
+      az-config: ${{ needs.versions.outputs.aws-gpu-az-config }}
 
   ##############################################################################
   # RUN FVDB REALITY CAPTURE UNIT BENCHMARKS
   ##############################################################################
+  # Runs the code of the chosen branch, so it gets no write token: results go
+  # to an artifact, and publish-unit-benchmark-results pushes them to gh-pages.
   fvdb-reality-capture-unit-benchmarks:
+    permissions:
+      contents: read
+      id-token: write # AWS OIDC, for the benchmark data and S3 tests
+    outputs:
+      results-uploaded: ${{ steps.mark-uploaded.outputs.uploaded }}
     if: ${{ github.repository == 'openvdb/fvdb-reality-capture' }}
     needs:
       - get-fvdb-core-commit-hash
       - start-benchmarks-gpu-runner # required to start the main job when the runner is ready
     name: fvdb-reality-capture Unit Benchmarks
+    # Runs the code of the chosen branch with AWS credentials, so it uses a
+    # role that can only read fvdb-data/fvdb-reality-capture and write the S3
+    # unit test's scratch key (no access to the package index). That role
+    # trusts only tokens issued for the ci-s3-tests environment, which only
+    # this job and validate-unit-tests in publish.yml declare; ci-s3-tests limits it to main, release/v*
+    # branches and v* tags.
+    environment:
+      name: ci-s3-tests
+      deployment: false
     runs-on: ${{ needs.start-benchmarks-gpu-runner.outputs.label }} # run the job on the newly created runner
     container:
       image: aswf/ci-openvdb:2024-clang17.2
@@ -277,18 +265,40 @@ jobs:
       run:
         shell: bash -el {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.inputs.branch || 'main' }}
+          persist-credentials: false
+          ref: ${{ github.event.inputs.branch || github.sha }} # scheduled runs test the commit that triggered them, not a later main
 
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
+      - name: Generate benchmark env from fvdb-core pins
+        env:
+          FVDB_CORE_SHA: ${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}
+        run: |
+          set -euo pipefail
+          # Derive pytorch-gpu/cuda-version/python from the exact fvdb-core commit
+          # this run builds the wheel from, so the wheel and the environment it is
+          # installed into cannot disagree. A failure here (unreachable ref,
+          # unreadable pin) is fatal; a merely stale committed file is not, it is
+          # corrected in the working copy and reported below.
+          python3 scripts/generate_benchmark_env.py --ref "${FVDB_CORE_SHA}"
+          if git diff --quiet -- tests/benchmarks/comparative/docker/benchmark_environment.yml; then
+            echo "Committed benchmark env already matches fvdb-core." >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### Benchmark env pins were stale"
+              echo "Regenerated from fvdb-core \`${FVDB_CORE_SHA}\`. This run is unaffected,"
+              echo "but the committed file should be refreshed by running:"
+              echo '```'
+              echo 'scripts/generate_benchmark_env.py'
+              echo '```'
+              echo '```diff'
+              git --no-pager diff -- tests/benchmarks/comparative/docker/benchmark_environment.yml
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Set up benchmark Conda env
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
         with:
           cache-environment: false
           post-cleanup: 'all'
@@ -296,7 +306,7 @@ jobs:
           environment-file: tests/benchmarks/comparative/docker/benchmark_environment.yml
 
       - name: Download fvdb-core wheel
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fvdb-wheel-${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}
           path: ./dist
@@ -312,11 +322,36 @@ jobs:
           micromamba activate benchmark
           frgs download mipnerf360 --download-path ./data
 
+      # Credentials are configured only now, after the environment and package
+      # installs, which need no AWS access.
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-test-data
+          aws-region: us-east-2
+
       - name: Download config and checkpoints from S3
         run: |
           micromamba activate benchmark
           cd tests/benchmarks
           python download_checkpoints_from_s3.py
+
+      # tests/unit/test_s3.py uses the real fvdb-data bucket and needs AWS
+      # credentials. The PR unit-test job (tests.yml) runs PR code and has no
+      # AWS credentials, so those tests skip there and run here instead.
+      # Run before the benchmarks, while the credentials are fresh. A failure
+      # does not stop the benchmarks; the last step of this job reports it.
+      - name: Run S3 unit tests
+        id: s3-tests
+        continue-on-error: true
+        run: |
+          micromamba activate benchmark
+          # test_s3.py skips itself when boto3 finds no credentials. Here they
+          # must be present, so fail rather than let the tests skip silently.
+          python -c "import boto3, sys; sys.exit(boto3.Session().get_credentials() is None)" \
+            || { echo "::error::No AWS credentials visible to boto3; S3 tests would be skipped."; exit 1; }
+          cd tests
+          pytest -v -rs unit/test_s3.py
 
       - name: Run benchmarks
         run: |
@@ -344,21 +379,60 @@ jobs:
               json.dump(data, f, indent=2)
           EOF
 
-      - name: Clean up modified benchmark_config.yaml
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-benchmark-results-${{ github.run_id }}
+          path: tests/benchmarks/output.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Mark results uploaded
+        id: mark-uploaded
+        run: echo "uploaded=true" >> "$GITHUB_OUTPUT"
+
+      - name: Report S3 unit test failure
+        if: ${{ !cancelled() && steps.s3-tests.outcome == 'failure' }}
         run: |
-          # Remove the locally modified benchmark_config.yaml to avoid conflicts when switching branches
-          # This file is downloaded and modified by download_checkpoints_from_s3.py
-          git checkout -- tests/benchmarks/benchmark_config.yaml || true
-          # Clean up but exclude output.json which contains benchmark results
-          git clean -fd tests/benchmarks/ -e tests/benchmarks/output.json || true
+          echo "::error::S3 unit tests (tests/unit/test_s3.py) failed; see the 'Run S3 unit tests' step."
+          exit 1
+
+  ##############################################################################
+  # PUBLISH FVDB REALITY CAPTURE UNIT BENCHMARK RESULTS
+  ##############################################################################
+  # The only job that can push the unit benchmark results. It checks out this
+  # workflow's own commit (never the "branch" input) and runs no repository
+  # code, so code from the benchmarked branch never shares a job with the
+  # contents: write token.
+  publish-unit-benchmark-results:
+    permissions:
+      contents: write # push benchmark results to gh-pages and comment on alerts
+    if: ${{ !cancelled() && github.repository == 'openvdb/fvdb-reality-capture' && needs.fvdb-reality-capture-unit-benchmarks.outputs.results-uploaded == 'true' }}
+    needs:
+      - get-fvdb-core-commit-hash
+      - fvdb-reality-capture-unit-benchmarks
+    name: Publish unit benchmark results
+    runs-on: ubuntu-latest
+    steps:
+      # github-action-benchmark needs a clone to switch to gh-pages in. It uses
+      # its github-token input for the fetch and push, so nothing is persisted.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download benchmark results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unit-benchmark-results-${{ github.run_id }}
+          path: ${{ runner.temp }}/unit-benchmark-results
 
       - name: Store benchmark result
         id: store-benchmark
-        uses: benchmark-action/github-action-benchmark@v1
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
         with:
             name: fvdb-reality-capture Benchmark with pytest-benchmark
             tool: 'pytest'
-            output-file-path: tests/benchmarks/output.json
+            output-file-path: ${{ runner.temp }}/unit-benchmark-results/output.json
             github-token: ${{ secrets.GITHUB_TOKEN }}
             auto-push: true
             # Show alert with commit comment on detecting possible performance regression
@@ -373,89 +447,76 @@ jobs:
         if: steps.store-benchmark.outcome == 'success' || steps.store-benchmark.outcome == 'failure'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          FVDB_CORE_SHA: ${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}
+          FVDB_RC_SHA: ${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_reality_capture_commit_hash }}
         run: |
-          # Check out gh-pages branch with token authentication
+          set -euo pipefail
+          # Authenticate with a per-command header rather than a token in the
+          # remote URL, so the token is not written to .git/config.
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
           rm -rf gh-pages-repo
-          git clone --branch gh-pages https://x-access-token:${GITHUB_TOKEN}@github.com/${{ github.repository }}.git gh-pages-repo
+          git -c "http.https://github.com/.extraheader=${auth}" \
+            clone --branch gh-pages "https://github.com/${REPO}.git" gh-pages-repo
           cd gh-pages-repo
 
-          # Create directory if it doesn't exist
           mkdir -p dev/bench
 
           # Save current commit hashes for skip detection
-          cat > dev/bench/last_run_commits.txt << EOF
-          fvdb_core: ${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}
-          fvdb_reality_capture: ${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_reality_capture_commit_hash }}
-          EOF
+          printf 'fvdb_core: %s\nfvdb_reality_capture: %s\n' "$FVDB_CORE_SHA" "$FVDB_RC_SHA" > dev/bench/last_run_commits.txt
 
           # Append to commit mapping log (for historical tracking)
-          echo "$(date -Iseconds) | fvdb-reality-capture: ${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_reality_capture_commit_hash }} | fvdb-core: ${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}" >> dev/bench/commit_mapping.log
+          echo "$(date -Iseconds) | fvdb-reality-capture: ${FVDB_RC_SHA} | fvdb-core: ${FVDB_CORE_SHA}" >> dev/bench/commit_mapping.log
 
-          # Configure git
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
-          # Commit and push
           git add dev/bench/last_run_commits.txt dev/bench/commit_mapping.log
-          git commit -m "Save commit hashes for workflow run ${{ github.run_id }}" || echo "No changes to commit"
-          git push || { echo "Failed to push commit hashes. This may cause the next run to not skip properly."; exit 1; }
+          git commit -m "Save commit hashes for workflow run ${RUN_ID}" || echo "No changes to commit"
+          git -c "http.https://github.com/.extraheader=${auth}" push \
+            || { echo "Failed to push commit hashes. This may cause the next run to not skip properly."; exit 1; }
 
   ##############################################################################
   # STOP FVDB UNIT BENCHMARKS GPU RUNNER
   ##############################################################################
   fvdb-benchmarks-stop-gpu-runner:
-    if: ${{ always() && github.repository == 'openvdb/fvdb-reality-capture' && needs.start-benchmarks-gpu-runner.result != 'skipped' }}
+    permissions:
+      id-token: write # AWS OIDC, to start or stop the runner
+    if: ${{ always() && github.repository == 'openvdb/fvdb-reality-capture' && needs.start-benchmarks-gpu-runner.result != 'skipped' && needs.start-benchmarks-gpu-runner.outputs.ec2-instance-id != '' }}
     name: Stop GPU EC2 runner for unit benchmarks
     needs:
       - start-benchmarks-gpu-runner
       - fvdb-reality-capture-unit-benchmarks
-    runs-on: ubuntu-latest
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Stop EC2 runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: stop
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          label: ${{ needs.start-benchmarks-gpu-runner.outputs.label }}
-          ec2-instance-id: ${{ needs.start-benchmarks-gpu-runner.outputs.ec2-instance-id }}
+    uses: ./.github/workflows/stop-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      label: ${{ needs.start-benchmarks-gpu-runner.outputs.label }}
+      ec2-instance-id: ${{ needs.start-benchmarks-gpu-runner.outputs.ec2-instance-id }}
 
   ##############################################################################
   # START COMPARATIVE BENCHMARKS GPU RUNNER
   ##############################################################################
   start-comparative-gpu-runner:
+    permissions:
+      id-token: write # AWS OIDC, to start or stop the runner
     if: ${{ github.repository == 'openvdb/fvdb-reality-capture' }}
     name: Start EC2 GPU runner for comparative benchmarks
-    needs: fvdb-reality-capture-build
-    runs-on: ubuntu-latest
-    outputs:
-      label: ${{ steps.start-runner.outputs.label }}
-      ec2-instance-id: ${{ steps.start-runner.outputs.ec2-instance-id }}
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Start EC2 GPU runner
-        id: start-runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: start
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          ec2-image-id: ami-0f5c0b65fde08ae43
-          ec2-instance-type: g6.xlarge
-          subnet-id: subnet-03f2320d6e6e0005b
-          security-group-id: sg-0cd08bd89d6212223
+    needs: [fvdb-reality-capture-build, versions]
+    uses: ./.github/workflows/start-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      instance-type: g6.xlarge # 4 CPU-core, L4 GPU
+      az-config: ${{ needs.versions.outputs.aws-gpu-az-config }}
 
   ##############################################################################
   # RUN COMPARATIVE BENCHMARKS
   ##############################################################################
+  # Runs the code of the chosen branch, so it gets no write token: results go
+  # to an artifact, and publish-comparative-benchmark-results pushes them.
   fvdb-reality-capture-comparative-benchmarks:
+    permissions:
+      contents: read
     if: ${{ github.repository == 'openvdb/fvdb-reality-capture' }}
     needs:
       - get-fvdb-core-commit-hash
@@ -473,13 +534,41 @@ jobs:
       run:
         shell: bash -el {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
-          ref: ${{ github.event.inputs.branch || 'main' }}
+          ref: ${{ github.event.inputs.branch || github.sha }} # scheduled runs test the commit that triggered them, not a later main
+
+      - name: Generate benchmark env from fvdb-core pins
+        env:
+          FVDB_CORE_SHA: ${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}
+        run: |
+          set -euo pipefail
+          # Derive pytorch-gpu/cuda-version/python from the exact fvdb-core commit
+          # this run builds the wheel from, so the wheel and the environment it is
+          # installed into cannot disagree. A failure here (unreachable ref,
+          # unreadable pin) is fatal; a merely stale committed file is not, it is
+          # corrected in the working copy and reported below.
+          python3 scripts/generate_benchmark_env.py --ref "${FVDB_CORE_SHA}"
+          if git diff --quiet -- tests/benchmarks/comparative/docker/benchmark_environment.yml; then
+            echo "Committed benchmark env already matches fvdb-core." >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "### Benchmark env pins were stale"
+              echo "Regenerated from fvdb-core \`${FVDB_CORE_SHA}\`. This run is unaffected,"
+              echo "but the committed file should be refreshed by running:"
+              echo '```'
+              echo 'scripts/generate_benchmark_env.py'
+              echo '```'
+              echo '```diff'
+              git --no-pager diff -- tests/benchmarks/comparative/docker/benchmark_environment.yml
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Set up benchmark Conda env
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
         with:
           cache-environment: false
           post-cleanup: 'all'
@@ -487,7 +576,7 @@ jobs:
           environment-file: tests/benchmarks/comparative/docker/benchmark_environment.yml
 
       - name: Download fvdb-core wheel
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fvdb-wheel-${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}
           path: ./dist
@@ -502,7 +591,7 @@ jobs:
         run: |
           micromamba activate benchmark
           mkdir -p /workspace
-          GSPLAT_COMMIT="b60e917c95afc449c5be33a634f1f457e116ff5e"  # HEAD of main, includes DefaultStrategy opacity-reset fix (6e8c837)
+          GSPLAT_COMMIT="d28ee0c42264a540b8b17388cf793ad31bc20b53"  # HEAD of main, includes DefaultStrategy opacity-reset fix (6e8c837)
           git clone https://github.com/nerfstudio-project/gsplat.git /workspace/gsplat
           cd /workspace/gsplat && git checkout "${GSPLAT_COMMIT}" && git submodule update --init --recursive
           echo "GSplat pinned to commit: $(git rev-parse HEAD)"
@@ -526,19 +615,12 @@ jobs:
           mkdir -p /workspace/data
           frgs download mipnerf360 --download-path /workspace/data
 
-      - name: Patch pycolmap
-        run: |
-          micromamba activate benchmark
-          SITE=$(python -c 'import site; print(site.getsitepackages()[0])')
-          sed -i 's/INVALID_POINT3D = np.uint64(-1)/INVALID_POINT3D = np.uint64(2**64-1)/' \
-            "$SITE/pycolmap/scene_manager.py" || true
-
       - name: GSplat L4 warmup
         run: |
           micromamba activate benchmark
           echo "Running 500-step gsplat warmup to avoid L4 cold-start training bug."
           echo "See: https://github.com/nerfstudio-project/gsplat/issues/872"
-          echo "gsplat commit: b60e917c95afc449c5be33a634f1f457e116ff5e"
+          echo "gsplat commit: d28ee0c42264a540b8b17388cf793ad31bc20b53"
           echo "Remove this step once the upstream issue is resolved."
           cd /workspace/gsplat/examples
           python simple_trainer.py default \
@@ -552,10 +634,14 @@ jobs:
           echo "Warmup complete."
 
       - name: Run comparative benchmark
+        env:
+          # Passed through the environment, not interpolated into the script:
+          # the input is free text from whoever dispatched the run.
+          MATRIX: ${{ github.event.inputs.comparative_matrix || 'nightly_matrix.yml' }}
         run: |
           micromamba activate benchmark
           cd tests/benchmarks/comparative
-          python comparison_benchmark.py --matrix ${{ github.event.inputs.comparative_matrix || 'nightly_matrix.yml' }}
+          python comparison_benchmark.py --matrix "$MATRIX"
 
       - name: Convert results to benchmark format
         if: ${{ github.event.inputs.comparative_matrix == '' || github.event.inputs.comparative_matrix == null || github.event.inputs.comparative_matrix == 'nightly_matrix.yml' }}
@@ -566,44 +652,9 @@ jobs:
             results/nightly_benchmark/summary/summary_data.json \
             --output-dir results/nightly_benchmark/summary
 
-      - name: Clean up modified files
-        if: ${{ github.event.inputs.comparative_matrix == '' || github.event.inputs.comparative_matrix == null || github.event.inputs.comparative_matrix == 'nightly_matrix.yml' }}
-        run: |
-          git checkout -- tests/benchmarks/ || true
-          git clean -fd tests/benchmarks/ \
-            -e tests/benchmarks/comparative/results/ || true
-
-      - name: Store quality benchmark results
-        if: ${{ github.event.inputs.comparative_matrix == '' || github.event.inputs.comparative_matrix == null || github.event.inputs.comparative_matrix == 'nightly_matrix.yml' }}
-        uses: benchmark-action/github-action-benchmark@v1
-        with:
-          name: fvdb-reality-capture Comparative Quality
-          tool: 'customBiggerIsBetter'
-          output-file-path: tests/benchmarks/comparative/results/nightly_benchmark/summary/benchmark_quality.json
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          auto-push: true
-          alert-threshold: '110%'
-          comment-on-alert: true
-          fail-on-alert: false
-          alert-comment-cc-users: '@openvdb/fvdb-dev'
-
-      - name: Store performance benchmark results
-        if: ${{ github.event.inputs.comparative_matrix == '' || github.event.inputs.comparative_matrix == null || github.event.inputs.comparative_matrix == 'nightly_matrix.yml' }}
-        uses: benchmark-action/github-action-benchmark@v1
-        with:
-          name: fvdb-reality-capture Comparative Performance
-          tool: 'customSmallerIsBetter'
-          output-file-path: tests/benchmarks/comparative/results/nightly_benchmark/summary/benchmark_performance.json
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          auto-push: true
-          alert-threshold: '150%'
-          comment-on-alert: true
-          fail-on-alert: false
-          alert-comment-cc-users: '@openvdb/fvdb-dev'
-
       - name: Upload comparative benchmark artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: comparative-benchmark-results-${{ github.run_id }}
           path: |
@@ -614,25 +665,116 @@ jobs:
           retention-days: 90
 
   ##############################################################################
+  # PUBLISH COMPARATIVE BENCHMARK RESULTS
+  ##############################################################################
+  # The only job that can push the comparative results; like
+  # publish-unit-benchmark-results, it runs no code from the benchmarked branch.
+  # Results are only published for the nightly matrix.
+  publish-comparative-benchmark-results:
+    permissions:
+      contents: write # push benchmark results to gh-pages and comment on alerts
+    if: ${{ !cancelled() && github.repository == 'openvdb/fvdb-reality-capture' && needs.fvdb-reality-capture-comparative-benchmarks.result != 'skipped' && (github.event.inputs.comparative_matrix == '' || github.event.inputs.comparative_matrix == null || github.event.inputs.comparative_matrix == 'nightly_matrix.yml') }}
+    needs:
+      - fvdb-reality-capture-comparative-benchmarks
+    name: Publish comparative benchmark results
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download comparative benchmark results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: comparative-benchmark-results-${{ github.run_id }}
+          path: ${{ runner.temp }}/comparative-results
+
+      - name: Check for formatted results
+        id: results
+        run: |
+          RESULTS="${RUNNER_TEMP}/comparative-results/nightly_benchmark/summary"
+          if [ -f "$RESULTS/benchmark_quality.json" ] && [ -f "$RESULTS/benchmark_performance.json" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No formatted comparative results in the artifact; nothing to publish."
+          fi
+
+      - name: Store quality benchmark results
+        if: steps.results.outputs.present == 'true'
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
+        with:
+          name: fvdb-reality-capture Comparative Quality
+          tool: 'customBiggerIsBetter'
+          output-file-path: ${{ runner.temp }}/comparative-results/nightly_benchmark/summary/benchmark_quality.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          alert-threshold: '110%'
+          comment-on-alert: true
+          fail-on-alert: false
+          alert-comment-cc-users: '@openvdb/fvdb-dev'
+
+      - name: Store performance benchmark results
+        if: steps.results.outputs.present == 'true'
+        uses: benchmark-action/github-action-benchmark@4322e5726e6334590d251fc4f92bec0efafc45dc # v1.22.2
+        with:
+          name: fvdb-reality-capture Comparative Performance
+          tool: 'customSmallerIsBetter'
+          output-file-path: ${{ runner.temp }}/comparative-results/nightly_benchmark/summary/benchmark_performance.json
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          auto-push: true
+          alert-threshold: '150%'
+          comment-on-alert: true
+          fail-on-alert: false
+          alert-comment-cc-users: '@openvdb/fvdb-dev'
+
+  ##############################################################################
   # STOP COMPARATIVE BENCHMARKS GPU RUNNER
   ##############################################################################
   fvdb-comparative-stop-gpu-runner:
-    if: ${{ always() && github.repository == 'openvdb/fvdb-reality-capture' && needs.start-comparative-gpu-runner.result != 'skipped' }}
+    permissions:
+      id-token: write # AWS OIDC, to start or stop the runner
+    if: ${{ always() && github.repository == 'openvdb/fvdb-reality-capture' && needs.start-comparative-gpu-runner.result != 'skipped' && needs.start-comparative-gpu-runner.outputs.ec2-instance-id != '' }}
     name: Stop GPU EC2 runner for comparative benchmarks
     needs:
       - start-comparative-gpu-runner
       - fvdb-reality-capture-comparative-benchmarks
-    runs-on: ubuntu-latest
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Stop EC2 runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: stop
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          label: ${{ needs.start-comparative-gpu-runner.outputs.label }}
-          ec2-instance-id: ${{ needs.start-comparative-gpu-runner.outputs.ec2-instance-id }}
+    uses: ./.github/workflows/stop-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      label: ${{ needs.start-comparative-gpu-runner.outputs.label }}
+      ec2-instance-id: ${{ needs.start-comparative-gpu-runner.outputs.ec2-instance-id }}
+
+  ##############################################################################
+  # REPORT FAILURES IN AN ISSUE
+  ##############################################################################
+  # GitHub emails a scheduled run's failure only to whoever last edited the cron
+  # line above. This opens, updates or closes an issue instead; see
+  # scheduled-run-status.yml. It needs every other job so that it runs last and
+  # sees every result.
+  status:
+    permissions:
+      actions: read # find the last passing run and the commits it recorded
+      contents: read # compare commits
+      issues: write # open, comment on and close the alert issue
+    if: ${{ !cancelled() && github.repository == 'openvdb/fvdb-reality-capture' }}
+    name: Report run status
+    needs:
+      - versions
+      - get-fvdb-core-commit-hash
+      - start-build-runner
+      - fvdb-reality-capture-build
+      - fvdb-build-stop-runner
+      - start-benchmarks-gpu-runner
+      - fvdb-reality-capture-unit-benchmarks
+      - publish-unit-benchmark-results
+      - fvdb-benchmarks-stop-gpu-runner
+      - start-comparative-gpu-runner
+      - fvdb-reality-capture-comparative-benchmarks
+      - publish-comparative-benchmark-results
+      - fvdb-comparative-stop-gpu-runner
+    uses: ./.github/workflows/scheduled-run-status.yml
+    with:
+      failed: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+      skipped: ${{ needs.get-fvdb-core-commit-hash.outputs.should_skip == 'true' }}
+      upstream-repo: openvdb/fvdb-core
+      upstream-sha: ${{ needs.get-fvdb-core-commit-hash.outputs.fvdb_core_commit_hash }}

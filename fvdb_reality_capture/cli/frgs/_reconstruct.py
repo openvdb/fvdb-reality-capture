@@ -16,9 +16,9 @@ import fvdb.viz as fviz
 import numpy as np
 import torch
 import tqdm
-from fvdb import GaussianSplat3d
 from tyro.conf import Positional, arg
 
+from fvdb_reality_capture import GaussianSplat3d
 from fvdb_reality_capture.cli import BaseCommand
 from fvdb_reality_capture.radiance_fields import (
     GaussianSplatOptimizerConfig,
@@ -28,16 +28,15 @@ from fvdb_reality_capture.radiance_fields import (
     GaussianSplatReconstructionWriter,
     GaussianSplatReconstructionWriterConfig,
 )
+from fvdb_reality_capture.radiance_fields.gaussian_splat_reconstruction import _INIT_MIN_POINTS
 from fvdb_reality_capture.sfm_scene import SfmScene
 from fvdb_reality_capture.transforms import (
     BaseTransform,
-    Compose,
     CropScene,
-    CropSceneToPoints,
-    DownsampleImages,
-    FilterImagesWithLowPoints,
     NormalizeScene,
-    PercentileFilterPoints,
+)
+from fvdb_reality_capture.transforms import (
+    SceneTransformConfig as BaseSceneTransformConfig,
 )
 
 from ._common import (
@@ -47,50 +46,27 @@ from ._common import (
     save_model_from_splats,
 )
 
+# Model initialization needs at least this many points, so chunks with fewer are skipped instead of trained.
+_MIN_POINTS_PER_CHUNK = _INIT_MIN_POINTS
+
 
 @dataclass
-class SceneTransformConfig:
+class SceneTransformConfig(BaseSceneTransformConfig):
     """
     Configure how an SfmScene is transformed before optimization.
     """
 
-    # Downsample images by this factor
     image_downsample_factor: int = 4
-    # JPEG quality to use when resaving images after downsampling
-    rescale_jpeg_quality: int = 95
-    # Percentile of points to filter out based on their distance from the median point
-    points_percentile_filter: float = 0.0
+    """Downsample images by this factor."""
+
     # Type of normalization to apply to the scene
     normalization_type: Literal["none", "pca", "ecef2enu", "similarity"] = "pca"
-    # Optional bounding box (in the normalized space) to crop the scene to (xmin, xmax, ymin, ymax, zmin, zmax)
-    crop_bbox: tuple[float, float, float, float, float, float] | None = None
-    # Whether to crop the scene to the bounding box or not
-    crop_to_points: bool = False
-    # Minimum number of 3D points that must be visible in an image for it to be included in the optimization
-    min_points_per_image: int = 5
-    # Bounding box to which we crop the scene (in the original space) (xmin, xmax, ymin, ymax, zmin, zmax)
-    crop_bbox: tuple[float, float, float, float, float, float] | None = None
 
     @property
     def scene_transform(self) -> BaseTransform:
-        # Dataset transform
-        transforms = [
-            NormalizeScene(normalization_type=self.normalization_type),
-            PercentileFilterPoints(
-                percentile_min=np.full((3,), self.points_percentile_filter),
-                percentile_max=np.full((3,), 100.0 - self.points_percentile_filter),
-            ),
-            DownsampleImages(
-                image_downsample_factor=self.image_downsample_factor,
-                rescaled_jpeg_quality=self.rescale_jpeg_quality,
-            ),
-            FilterImagesWithLowPoints(min_num_points=self.min_points_per_image),
-        ]
-        if self.crop_bbox is not None:
-            transforms.append(CropScene(self.crop_bbox))
-        if self.crop_to_points:
-            transforms.append(CropSceneToPoints(margin=0.0))
-        return Compose(*transforms)
+        return self.build_scene_transform(
+            alignment_transform=NormalizeScene(normalization_type=self.normalization_type),
+        )
 
 
 @dataclass
@@ -110,7 +86,7 @@ class WriterConfig(GaussianSplatReconstructionWriterConfig):
 @dataclass
 class Reconstruct(BaseCommand):
     """
-    Reconstruct a Gaussian Splat Radiance Field from a dataset of posed images, and save the result as a PLY or USDZ file.
+    Reconstruct a Gaussian Splat Radiance Field from a dataset of posed images, and save the result as a PLY or USD file.
 
 
     Example usage:
@@ -119,7 +95,7 @@ class Reconstruct(BaseCommand):
         frgs reconstruct ./colmap_dataset -o ./output.ply
 
         # Reconstruct a Gaussian splat radiance field from a dataset of e57 files
-        frgs reconstruct ./simple_directory_dataset --dataset-type e57 --out-path ./output.usdz
+        frgs reconstruct ./simple_directory_dataset --dataset-type e57 --out-path ./output.usdc
     """
 
     # Path to the dataset. For "colmap" datasets, this should be the
@@ -129,7 +105,7 @@ class Reconstruct(BaseCommand):
 
     # Path to save the output PLY file.
     # Defaults to `out.ply` in the current working directory.
-    # Path must end in .ply or .usdz.
+    # Path must end in .ply, .usdc, or .usdz.
     out_path: Annotated[Path, arg(aliases=["-o"])] = Path("out.ply")
 
     # Name of the run. If None, a name will be generated based on the current date and time.
@@ -153,8 +129,8 @@ class Reconstruct(BaseCommand):
 
     # Which device to use for reconstruction. Must be a cuda device. You can pass in a specific device index via
     # cuda:N where N is the device index, or "cuda" to use the default cuda device.
-    # CPU is not supported. Default is "cuda".
-    device: Annotated[str | torch.device, arg(aliases=["-d"])] = "cuda"
+    # CPU is not supported. Default is "cuda:0".
+    device: Annotated[str | torch.device, arg(aliases=["-d"])] = "cuda:0"
 
     # If set, show verbose debug messages.
     verbose: Annotated[bool, arg(aliases=["-v"])] = False
@@ -175,23 +151,44 @@ class Reconstruct(BaseCommand):
     # If set to (1, 1, 1), the dataset will not be chunked.
     nchunks: Annotated[tuple[int, int, int], arg(aliases=["-nc"])] = (1, 1, 1)
 
-    # Percentage of overlap between chunks if reconstructing in chunks. Must be in [0, 1].
-    # Only used if nchunks is not (1, 1, 1).
+    # Percentage of overlap between chunks if reconstructing in chunks. Must be in [0, 1).
+    # Only affects reconstruction if nchunks is not (1, 1, 1), but is always validated.
     # Default is 0.1 (10% overlap).
     chunk_overlap_pct: Annotated[float, arg(aliases=["-nco"])] = 0.1
+
+    def _validate_chunking(self) -> None:
+        """
+        Check that ``nchunks`` and ``chunk_overlap_pct`` are valid.
+
+        Raises:
+            ValueError: If ``nchunks`` does not have 3 entries that are all at least 1, or ``chunk_overlap_pct`` is not
+                in [0, 1).
+        """
+        if len(self.nchunks) != 3 or any(n < 1 for n in self.nchunks):
+            raise ValueError(f"nchunks must be a tuple of 3 positive integers, got {self.nchunks}")
+        if not 0.0 <= self.chunk_overlap_pct < 1.0:
+            raise ValueError(f"chunk_overlap_pct must be in the range [0, 1), got {self.chunk_overlap_pct}")
 
     def get_crop_bboxes(self, sfm_scene: SfmScene) -> list[tuple[float, float, float, float, float, float]]:
         """
         Compute a list of crop bounding boxes for each chunk.
 
-        Each bounding box is a tuple of the form (xmin, ymin, zmin, xmax, ymax, zmax).
+        Each bounding box is a tuple of the form (xmin, ymin, zmin, xmax, ymax, zmax). The upper bound of the last
+        chunk along each axis, ``min + n * chunk_size``, can round below the scene's max, which would drop the
+        extreme points, so every face is padded outward by a small margin (symmetrically, for simplicity).
 
         Args:
             sfm_scene (SfmScene): The SfM scene to compute the bounding boxes for.
         Returns:
             list[tuple[float, float, float, float, float, float]]: List of crop bounding boxes for each chunk.
+
+        Raises:
+            ValueError: If ``nchunks`` or ``chunk_overlap_pct`` is invalid, or the scene has no points.
         """
+        self._validate_chunking()
         scene_points = sfm_scene.points
+        if scene_points.shape[0] == 0:
+            raise ValueError("Cannot split a scene with no points into chunks")
         nx, ny, nz = self.nchunks
         overlap_percent = self.chunk_overlap_pct
 
@@ -203,16 +200,21 @@ class Reconstruct(BaseCommand):
         chunk_size_x = (xmax - xmin) / nx
         chunk_size_y = (ymax - ymin) / ny
         chunk_size_z = (zmax - zmin) / nz
+        # The margin must be large enough to survive rounding at the points' magnitude and precision (e.g. float32
+        # ECEF coordinates), not just relative to the scene's extent.
+        extent = float(np.max(scene_points.max(axis=0) - scene_points.min(axis=0)))
+        magnitude = np.abs(scene_points).max().astype(scene_points.dtype)
+        pad = max(1e-6 * extent, 4.0 * float(np.spacing(magnitude)))
         for i, j, k in itertools.product(range(nx), range(ny), range(nz)):
             # Calculate the bounding box for the current chunk
             # with overlap based on the specified percentage
             crop_bbox = (
-                float(xmin + i * chunk_size_x - 0.5 * chunk_size_x * overlap_percent),
-                float(ymin + j * chunk_size_y - 0.5 * chunk_size_y * overlap_percent),
-                float(zmin + k * chunk_size_z - 0.5 * chunk_size_z * overlap_percent),
-                float(xmin + (i + 1) * chunk_size_x + 0.5 * chunk_size_x * overlap_percent),
-                float(ymin + (j + 1) * chunk_size_y + 0.5 * chunk_size_y * overlap_percent),
-                float(zmin + (k + 1) * chunk_size_z + 0.5 * chunk_size_z * overlap_percent),
+                float(xmin + i * chunk_size_x - 0.5 * chunk_size_x * overlap_percent - pad),
+                float(ymin + j * chunk_size_y - 0.5 * chunk_size_y * overlap_percent - pad),
+                float(zmin + k * chunk_size_z - 0.5 * chunk_size_z * overlap_percent - pad),
+                float(xmin + (i + 1) * chunk_size_x + 0.5 * chunk_size_x * overlap_percent + pad),
+                float(ymin + (j + 1) * chunk_size_y + 0.5 * chunk_size_y * overlap_percent + pad),
+                float(zmin + (k + 1) * chunk_size_z + 0.5 * chunk_size_z * overlap_percent + pad),
             )
             crops_bboxes.append(crop_bbox)
         return crops_bboxes
@@ -237,16 +239,23 @@ class Reconstruct(BaseCommand):
         crop_bboxes = self.get_crop_bboxes(sfm_scene)
         num_chunks = len(crop_bboxes)
 
-        with tempfile.TemporaryDirectory(delete=True) as ply_temp_dir:
+        with tempfile.TemporaryDirectory() as ply_temp_dir:
             # TODO: Stripe accross GPUs
             chunk_ply_paths: list[pathlib.Path] = []
             for i, bbox in enumerate(crop_bboxes):
-                self.logger.info(f"Reconstructing chunk {i+1}/{num_chunks}: bbox {bbox}")
+                self.logger.info(f"Reconstructing chunk {i + 1}/{num_chunks}: bbox {bbox}")
                 chunk_transform = CropScene(bbox=bbox)
 
                 scene_chunk = chunk_transform(sfm_scene)
-                # This is important to ensure that gaussians are not
-                # initialized outside the chunk bbox
+                num_chunk_points = scene_chunk.points.shape[0]
+                if num_chunk_points < _MIN_POINTS_PER_CHUNK:
+                    self.logger.warning(
+                        f"Chunk {i + 1}/{num_chunks} contains {num_chunk_points} points (fewer than {_MIN_POINTS_PER_CHUNK}). This "
+                        "chunk will be skipped."
+                    )
+                    continue
+                # CropScene sets the chunk's scene bbox to the crop bbox, so this removes gaussians that end up
+                # outside the chunk during refinement.
                 self.cfg.remove_gaussians_outside_scene_bbox = True
 
                 runner = GaussianSplatReconstruction.from_sfm_scene(
@@ -264,12 +273,15 @@ class Reconstruct(BaseCommand):
 
                 if runner.model.num_gaussians == 0:
                     self.logger.warning(
-                        f"Chunk {i} resulted in a model with 0 gaussians. This chunk will be skipped during merging."
+                        f"Chunk {i + 1}/{num_chunks} resulted in a model with 0 gaussians. This chunk will be skipped during merging."
                     )
+                    continue
                 chunk_ply_path = pathlib.Path(ply_temp_dir) / f"chunk_{i:04d}.ply"
                 runner.model.save_ply(chunk_ply_path, {})
                 chunk_ply_paths.append(chunk_ply_path)
 
+            if not chunk_ply_paths:
+                raise RuntimeError(f"None of the {num_chunks} chunks produced any gaussians; nothing to save.")
             self.logger.info("All chunks have been processed. Merging splats...")
 
             splats = []
@@ -312,6 +324,8 @@ class Reconstruct(BaseCommand):
 
         runner.optimize()
 
+        if runner.model.num_gaussians == 0:
+            raise RuntimeError("Reconstruction resulted in a model with 0 gaussians; nothing to save.")
         self.logger.info(f"Saving final model to {self.out_path}")
         save_model_from_runner(self.out_path, runner)
 
@@ -320,10 +334,11 @@ class Reconstruct(BaseCommand):
         logging.basicConfig(level=log_level, format="%(levelname)s : %(message)s")
         self.logger = logging.getLogger(__name__)
 
-        if self.out_path.suffix.lower() not in [".ply", ".usdz"]:
-            raise ValueError("Output path must end in .ply or .usdz")
+        if self.out_path.suffix.lower() not in [".ply", ".usdc", ".usdz"]:
+            raise ValueError("Output path must end in .ply, .usdc, or .usdz")
         if self.out_path.exists():
             raise ValueError(f"Output path {self.out_path} already exists")
+        self._validate_chunking()
 
         self.logger.info(f"Loading dataset from {self.dataset_path}")
         sfm_scene = load_sfm_scene(self.dataset_path, self.dataset_type)
@@ -344,11 +359,6 @@ class Reconstruct(BaseCommand):
             config=self.io,
             exist_ok=False,
         )
-
-        if self.nchunks[0] < 1 or self.nchunks[1] < 1 or self.nchunks[2] < 1:
-            raise ValueError("nchunks must be a tuple of 3 positive integers")
-        if self.chunk_overlap_pct < 0.0 or self.chunk_overlap_pct >= 1.0:
-            raise ValueError("chunk_overlap_pct must be in the range [0, 1)")
 
         if self.nchunks == (1, 1, 1):
             self._run_single_reconstruction(sfm_scene, writer, viz_scene)

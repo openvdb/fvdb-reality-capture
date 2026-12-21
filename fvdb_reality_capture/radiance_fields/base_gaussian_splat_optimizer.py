@@ -5,13 +5,36 @@ from abc import ABC, abstractmethod
 from typing import Any, TypeVar
 
 import torch
-from fvdb import GaussianSplat3d
+
+from .gaussian_splatting import GaussianSplat3d
 
 # Keeps track of names of registered optimizers and their classes.
 REGISTERED_OPTIMIZERS = {}
 
 
 DerivedOptimizer = TypeVar("DerivedOptimizer", bound=type)
+
+
+def gaussian_scale_regularization_loss(
+    log_scales: torch.Tensor,
+    scale_regularization: float,
+) -> torch.Tensor:
+    """
+    Compute scale regularization for a set of Gaussians.
+
+    Args:
+        log_scales: Gaussian log scales with shape ``(N, 3)``.
+        scale_regularization: Weight applied to the mean linear scale.
+
+    Returns:
+        A scalar regularization loss.
+    """
+    if log_scales.numel() == 0:
+        return log_scales.new_zeros(())
+
+    if scale_regularization <= 0.0:
+        return log_scales.new_zeros(())
+    return scale_regularization * torch.exp(log_scales).mean()
 
 
 def splat_optimizer(cls: DerivedOptimizer) -> DerivedOptimizer:
@@ -39,7 +62,7 @@ class BaseGaussianSplatOptimizer(ABC):
     """
     Base class for optimizers that reconstruct a scene using Gaussian Splat radiance fields over a collection of posed images.
 
-    This class defines the interface for optimizers that optimize the parameters of a `fvdb.GaussianSplat3d` model, and
+    This class defines the interface for optimizers that optimize the parameters of a `fvdb_reality_capture.GaussianSplat3d` model, and
     provides utilities to refine the model by inserting and deleting Gaussians based on their contribution to the optimization.
 
     Currently, the only concrete implementation is :class:`GaussianSplatOptimizer`, which implements the algorithm in the

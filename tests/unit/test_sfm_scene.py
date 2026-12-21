@@ -2,14 +2,19 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 
+import json
 import pathlib
+import tempfile
 import unittest
 
 import cv2
 import numpy as np
+import trimesh
 from scipy.spatial.transform import Rotation as R
 
+from fvdb_reality_capture import CameraModel
 from fvdb_reality_capture.sfm_scene import (
+    SfmCache,
     SfmCameraMetadata,
     SfmPosedImageMetadata,
     SfmScene,
@@ -253,6 +258,192 @@ class BasicSfmSceneTest(unittest.TestCase):
         state_dict = scene_no_points.state_dict()
         loaded_scene = SfmScene.from_state_dict(state_dict)
         self.assertTrue(sfm_scenes_match(scene_no_points, loaded_scene))
+
+
+class LargeCoordinatePrecisionTest(unittest.TestCase):
+    """
+    Scenes with large world coordinates (e.g. ECEF, ~6.4e6 m from the Earth's center) must keep float64
+    precision. At these magnitudes the float32 spacing is 0.25-0.5 m, so casting to float32 collapses
+    nearby points into duplicates and shifts the scene's georeferencing transform.
+    """
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.temp_dir.name)
+
+        # Four points 5 cm apart at ECEF magnitudes. All four round to the same float32 point.
+        self.base = np.array([4751250.750213, 2171520.520182, 3647132.026718], dtype=np.float64)
+        offsets = np.array([[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.0, 0.05, 0.0], [0.0, 0.0, 0.05]], dtype=np.float64)
+        self.points = self.base + offsets
+        assert len(np.unique(self.points.astype(np.float32), axis=0)) == 1
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _make_scene(self) -> SfmScene:
+        camera_metadata = SfmCameraMetadata(
+            img_width=640,
+            img_height=480,
+            fx=500.0,
+            fy=500.0,
+            cx=320.0,
+            cy=240.0,
+            camera_model=CameraModel.PINHOLE,
+            distortion_coeffs=np.empty((0,), dtype=np.float32),
+        )
+        camera_to_world = np.eye(4, dtype=np.float64)
+        camera_to_world[:3, 3] = self.base + np.array([0.0, 0.0, 50.0])
+        image_metadata = SfmPosedImageMetadata(
+            world_to_camera_matrix=np.linalg.inv(camera_to_world),
+            camera_to_world_matrix=camera_to_world,
+            camera_metadata=camera_metadata,
+            camera_id=1,
+            image_path=str(self.root / "image.jpg"),
+            mask_path="",
+            point_indices=np.arange(len(self.points), dtype=np.int32),
+            image_id=0,
+        )
+        cache = SfmCache.get_cache(self.root / "cache_root", "precision_test_cache", "Precision test cache")
+        return SfmScene(
+            cameras={1: camera_metadata},
+            images=[image_metadata],
+            points=self.points.copy(),
+            points_err=np.zeros((len(self.points),), dtype=np.float32),
+            points_rgb=np.zeros((len(self.points), 3), dtype=np.uint8),
+            scene_bbox=None,
+            transformation_matrix=np.eye(4, dtype=np.float64),
+            cache=cache,
+        )
+
+    def test_save_load_preserves_ecef_points(self):
+        scene = self._make_scene()
+
+        loaded_scene = SfmScene.from_state_dict(scene.state_dict())
+
+        self.assertEqual(loaded_scene.points.dtype, np.float64)
+        np.testing.assert_array_equal(loaded_scene.points, self.points)
+
+    def test_save_load_preserves_ecef2enu_transformation_matrix(self):
+        scene = NormalizeScene(normalization_type="ecef2enu")(self._make_scene())
+
+        loaded_scene = SfmScene.from_state_dict(scene.state_dict())
+
+        # The ECEF -> ENU translation is ~6.4e6 m, so a float32 round trip would move it by up to ~0.5 m.
+        self.assertEqual(loaded_scene.transformation_matrix.dtype, np.float64)
+        np.testing.assert_array_equal(loaded_scene.transformation_matrix, scene.transformation_matrix)
+        np.testing.assert_array_equal(loaded_scene.points, scene.points)
+
+    def test_constructor_stores_coordinates_as_float64(self):
+        # Loaders and callers may hand in float32 arrays; the scene must still hold coordinates in float64
+        num_points = len(self.points)
+        scene = SfmScene(
+            cameras={},
+            images=[],
+            points=np.zeros((num_points, 3), dtype=np.float32),
+            points_err=np.zeros((num_points,), dtype=np.float32),
+            points_rgb=np.zeros((num_points, 3), dtype=np.uint8),
+            scene_bbox=np.array([-1, -1, -1, 1, 1, 1], dtype=np.float32),
+            transformation_matrix=np.eye(4, dtype=np.float32),
+            cache=SfmCache.get_cache(self.root / "cache_root", "precision_test_cache", "Precision test cache"),
+        )
+
+        self.assertEqual(scene.points.dtype, np.float64)
+        self.assertEqual(scene.scene_bbox.dtype, np.float64)
+        self.assertEqual(scene.transformation_matrix.dtype, np.float64)
+
+    def test_ecef2enu_preserves_point_spacing(self):
+        scene = NormalizeScene(normalization_type="ecef2enu")(self._make_scene())
+
+        # The ECEF -> ENU transform is a rigid motion, so distances between points must be unchanged.
+        self.assertEqual(len(np.unique(scene.points, axis=0)), len(self.points))
+        enu_distances = np.linalg.norm(scene.points[1:] - scene.points[0], axis=1)
+        np.testing.assert_allclose(enu_distances, [0.05, 0.05, 0.05], atol=1e-6)
+
+
+class FromSimpleDirectoryTest(unittest.TestCase):
+    """Tests for reading the points and colors in ``pointcloud.ply`` with ``SfmScene.from_simple_directory``."""
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.temp_dir.name)
+        (self.root / "images").mkdir()
+        cv2.imwrite(str(self.root / "images" / "000.png"), np.zeros((8, 8, 3), dtype=np.uint8))
+        cameras = [
+            {
+                "camera_name": "cam0",
+                "width": 8,
+                "height": 8,
+                "camera_intrinsics": [4.0, 0.0, 3.5, 0.0, 4.0, 3.5, 0.0, 0.0, 1.0],
+                "world_to_camera": np.eye(4).ravel().tolist(),
+                "image_path": "000.png",
+            }
+        ]
+        (self.root / "cameras.json").write_text(json.dumps(cameras))
+        self.ply_path = self.root / "pointcloud.ply"
+
+        rng = np.random.default_rng(0)
+        self.points = rng.normal(size=(100, 3)).astype(np.float32)
+        self.points[1] = self.points[0]  # duplicate points must be kept
+        self.colors = rng.integers(0, 256, size=(100, 3), dtype=np.uint8)
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_loads_points_and_colors(self):
+        trimesh.PointCloud(self.points, colors=self.colors).export(self.ply_path)
+
+        scene = SfmScene.from_simple_directory(self.root)
+
+        self.assertEqual(scene.points.dtype, np.float64)
+        np.testing.assert_array_equal(scene.points, self.points)
+        self.assertEqual(scene.points_rgb.dtype, np.uint8)
+        self.assertEqual(scene.points_rgb.shape, (100, 3))
+        np.testing.assert_array_equal(scene.points_rgb, self.colors)
+
+    def test_preserves_double_precision_points(self):
+        # Georeferenced points at ECEF magnitudes, 5 cm apart. All four collapse to one point in float32.
+        base = np.array([4751250.750213, 2171520.520182, 3647132.026718], dtype=np.float64)
+        points = base + np.array([[0.0, 0.0, 0.0], [0.05, 0.0, 0.0], [0.0, 0.05, 0.0], [0.0, 0.0, 0.05]])
+        colors = np.array([[255, 0, 0], [0, 255, 0], [0, 0, 255], [10, 20, 30]], dtype=np.uint8)
+        vertex = np.empty(
+            4, dtype=[("x", "<f8"), ("y", "<f8"), ("z", "<f8"), ("red", "u1"), ("green", "u1"), ("blue", "u1")]
+        )
+        vertex["x"], vertex["y"], vertex["z"] = points.T
+        vertex["red"], vertex["green"], vertex["blue"] = colors.T
+        header = (
+            "ply\nformat binary_little_endian 1.0\nelement vertex 4\n"
+            "property double x\nproperty double y\nproperty double z\n"
+            "property uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n"
+        )
+        self.ply_path.write_bytes(header.encode("ascii") + vertex.tobytes())
+
+        scene = SfmScene.from_simple_directory(self.root)
+
+        np.testing.assert_array_equal(scene.points, points)
+        np.testing.assert_array_equal(scene.points_rgb, colors)
+
+    def test_loads_vertex_colors_from_mesh_ply(self):
+        # A PLY with faces is still a valid point source: its vertices and vertex colors are used.
+        faces = np.array([[0, 1, 2], [2, 3, 4]])
+        trimesh.Trimesh(self.points, faces, vertex_colors=self.colors, process=False).export(self.ply_path)
+
+        scene = SfmScene.from_simple_directory(self.root)
+
+        np.testing.assert_array_equal(scene.points, self.points)
+        np.testing.assert_array_equal(scene.points_rgb, self.colors)
+
+    def test_point_cloud_without_colors_raises(self):
+        trimesh.PointCloud(self.points).export(self.ply_path)
+
+        with self.assertRaisesRegex(ValueError, "No colors found"):
+            SfmScene.from_simple_directory(self.root)
+
+    def test_mesh_without_vertex_colors_raises(self):
+        # trimesh assigns default colors to meshes without vertex colors. These must not be used as point colors.
+        trimesh.Trimesh(self.points, np.array([[0, 1, 2]]), process=False).export(self.ply_path)
+
+        with self.assertRaisesRegex(ValueError, "No colors found"):
+            SfmScene.from_simple_directory(self.root)
 
 
 if __name__ == "__main__":

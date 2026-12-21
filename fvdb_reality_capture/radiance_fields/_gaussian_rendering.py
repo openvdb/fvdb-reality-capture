@@ -5,12 +5,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal, Protocol
 
 import torch
-from fvdb import CameraModel, GaussianSplat3d, ProjectionMethod
 
+from ..enums import CameraModel, ProjectionMethod
 from .gaussian_splat_dataset import SfmDataset
+from .gaussian_splatting import GaussianSplat3d
 
 if TYPE_CHECKING:
     from .gaussian_splat_reconstruction import GaussianSplatReconstructionConfig
+
+
+def _needs_depth_render(config: "GaussianSplatReconstructionConfig") -> bool:
+    return config.sparse_depth_reg > 0.0 or config.dense_depth_reg > 0.0
 
 
 @dataclass
@@ -110,7 +115,7 @@ class RenderBackend(Protocol):
             config (GaussianSplatReconstructionConfig): Reconstruction config controlling render behavior.
             world_to_camera_matrices (torch.Tensor): Batch of world-to-camera matrices.
             projection_matrices (torch.Tensor): Batch of camera intrinsics matrices.
-            camera_models (torch.Tensor): Batch of encoded :class:`fvdb.CameraModel` values.
+            camera_models (torch.Tensor): Batch of encoded :class:`fvdb_reality_capture.CameraModel` values.
             distortion_coeffs (torch.Tensor): Batch of packed distortion coefficients.
             image_width (int): Full image width in pixels before cropping.
             image_height (int): Full image height in pixels before cropping.
@@ -142,7 +147,7 @@ class RenderBackend(Protocol):
             config (GaussianSplatReconstructionConfig): Reconstruction config controlling render behavior.
             world_to_camera_matrices (torch.Tensor): Batch of world-to-camera matrices.
             projection_matrices (torch.Tensor): Batch of camera intrinsics matrices.
-            camera_models (torch.Tensor): Batch of encoded :class:`fvdb.CameraModel` values.
+            camera_models (torch.Tensor): Batch of encoded :class:`fvdb_reality_capture.CameraModel` values.
             distortion_coeffs (torch.Tensor): Batch of packed distortion coefficients.
             image_width (int): Output image width in pixels.
             image_height (int): Output image height in pixels.
@@ -181,7 +186,7 @@ class ImageSpaceRenderBackend:
         """
         if config.batch_size > 1 and torch.unique(torch.from_numpy(dataset.camera_models)).numel() > 1:
             raise NotImplementedError("batch_size > 1 is not supported for scenes with multiple camera models")
-        self._probe(model, dataset, config, device, render_depth=config.sparse_depth_reg > 0.0)
+        self._probe(model, dataset, config, device, render_depth=_needs_depth_render(config))
 
     def forward_train(
         self,
@@ -208,7 +213,7 @@ class ImageSpaceRenderBackend:
             config (GaussianSplatReconstructionConfig): Reconstruction config controlling render behavior.
             world_to_camera_matrices (torch.Tensor): Batch of world-to-camera matrices.
             projection_matrices (torch.Tensor): Batch of camera intrinsics matrices.
-            camera_models (torch.Tensor): Batch of encoded :class:`fvdb.CameraModel` values.
+            camera_models (torch.Tensor): Batch of encoded :class:`fvdb_reality_capture.CameraModel` values.
             distortion_coeffs (torch.Tensor): Batch of packed distortion coefficients.
             image_width (int): Full image width in pixels before cropping.
             image_height (int): Full image height in pixels before cropping.
@@ -223,7 +228,7 @@ class ImageSpaceRenderBackend:
         projection_method = projection_method_from_config(config.projection_method)
         projection_function = (
             model.project_gaussians_for_images_and_depths
-            if config.sparse_depth_reg > 0.0
+            if _needs_depth_render(config)
             else model.project_gaussians_for_images
         )
         projected_gaussians = projection_function(
@@ -274,7 +279,7 @@ class ImageSpaceRenderBackend:
             config (GaussianSplatReconstructionConfig): Reconstruction config controlling render behavior.
             world_to_camera_matrices (torch.Tensor): Batch of world-to-camera matrices.
             projection_matrices (torch.Tensor): Batch of camera intrinsics matrices.
-            camera_models (torch.Tensor): Batch of encoded :class:`fvdb.CameraModel` values.
+            camera_models (torch.Tensor): Batch of encoded :class:`fvdb_reality_capture.CameraModel` values.
             distortion_coeffs (torch.Tensor): Batch of packed distortion coefficients.
             image_width (int): Output image width in pixels.
             image_height (int): Output image height in pixels.
@@ -343,7 +348,7 @@ class ImageSpaceRenderBackend:
                 world_to_camera = world_to_camera.contiguous()
                 projection = projection.contiguous()
                 distortion_coeffs = distortion_coeffs.contiguous()
-                height, width = datum["image"].shape[:2]
+                height, width = datum["image"].shape[-2:]
                 camera_model_enum = CameraModel(camera_model)
                 distortion_coeffs_arg = _distortion_coeffs_for_batch(camera_model_enum, distortion_coeffs, model.device)
                 if render_depth:
@@ -424,12 +429,12 @@ class WorldSpaceRenderBackend:
                 world_to_camera = world_to_camera.contiguous()
                 projection = projection.contiguous()
                 distortion_coeffs = distortion_coeffs.contiguous()
-                height, width = datum["image"].shape[:2]
+                height, width = datum["image"].shape[-2:]
                 camera_model_enum = CameraModel(camera_model)
                 distortion_coeffs_arg = _distortion_coeffs_for_batch(camera_model_enum, distortion_coeffs, model.device)
                 render_function = (
                     model.render_images_and_depths_from_world
-                    if config.sparse_depth_reg > 0.0
+                    if _needs_depth_render(config)
                     else model.render_images_from_world
                 )
                 render_function(
@@ -474,7 +479,7 @@ class WorldSpaceRenderBackend:
             config (GaussianSplatReconstructionConfig): Reconstruction config controlling render behavior.
             world_to_camera_matrices (torch.Tensor): Batch of world-to-camera matrices.
             projection_matrices (torch.Tensor): Batch of camera intrinsics matrices.
-            camera_models (torch.Tensor): Batch of encoded :class:`fvdb.CameraModel` values.
+            camera_models (torch.Tensor): Batch of encoded :class:`fvdb_reality_capture.CameraModel` values.
             distortion_coeffs (torch.Tensor): Batch of packed distortion coefficients.
             image_width (int): Full image width in pixels before cropping.
             image_height (int): Full image height in pixels before cropping.
@@ -487,9 +492,7 @@ class WorldSpaceRenderBackend:
         camera_model = _camera_model_from_batch(camera_models)
         distortion_coeffs_arg = _distortion_coeffs_for_batch(camera_model, distortion_coeffs, model.device)
         render_function = (
-            model.render_images_and_depths_from_world
-            if config.sparse_depth_reg > 0.0
-            else model.render_images_from_world
+            model.render_images_and_depths_from_world if _needs_depth_render(config) else model.render_images_from_world
         )
         rendered, alpha = render_function(
             world_to_camera_matrices=world_to_camera_matrices,
@@ -534,7 +537,7 @@ class WorldSpaceRenderBackend:
             config (GaussianSplatReconstructionConfig): Reconstruction config controlling render behavior.
             world_to_camera_matrices (torch.Tensor): Batch of world-to-camera matrices.
             projection_matrices (torch.Tensor): Batch of camera intrinsics matrices.
-            camera_models (torch.Tensor): Batch of encoded :class:`fvdb.CameraModel` values.
+            camera_models (torch.Tensor): Batch of encoded :class:`fvdb_reality_capture.CameraModel` values.
             distortion_coeffs (torch.Tensor): Batch of packed distortion coefficients.
             image_width (int): Output image width in pixels.
             image_height (int): Output image height in pixels.

@@ -3,7 +3,7 @@
 #
 import torch
 import tqdm
-from fvdb import CameraModel, GaussianSplat3d, Grid
+from fvdb import Grid
 from fvdb.types import (
     NumericMaxRank1,
     NumericMaxRank2,
@@ -13,6 +13,9 @@ from fvdb.types import (
     to_VecNf,
 )
 
+from fvdb_reality_capture.radiance_fields.gaussian_splatting import GaussianSplat3d
+
+from ..enums import CameraModel
 from ._common import validate_camera_matrices_and_image_sizes, validate_pinhole_camera_models
 
 
@@ -35,7 +38,7 @@ def tsdf_from_splats(
     show_progress: bool = True,
 ) -> tuple[Grid, torch.Tensor, torch.Tensor]:
     """
-    Extract a Truncated Signed Distance Field (TSDF) from a :class:`fvdb.GaussianSplat3d` using TSDF fusion
+    Extract a Truncated Signed Distance Field (TSDF) from a :class:`fvdb_reality_capture.GaussianSplat3d` using TSDF fusion
     from depth maps rendered from the Gaussian splat model.
 
     The algorithm proceeds in two steps:
@@ -64,7 +67,7 @@ def tsdf_from_splats(
 
     .. note::
 
-        Meshing currently supports only :class:`fvdb.CameraModel.PINHOLE` cameras. While the
+        Meshing currently supports only :class:`fvdb_reality_capture.CameraModel.PINHOLE` cameras. While the
         rendering step can handle additional camera models, the underlying fVDB TSDF integration
         path currently assumes perspective pinhole projection. Passing distorted or orthographic
         cameras will raise :class:`NotImplementedError`.
@@ -201,16 +204,20 @@ def tsdf_from_splats(
             weight_images = ((depth_images > near_i) & (depth_images < far_i) & alpha_mask).to(dtype).squeeze(0)
         else:
             weight_images = ((depth_images > near_i) & (depth_images < far_i)).to(dtype).squeeze(0)
+        # fvdb-core's TSDF integration expects a leading batch dimension whose size
+        # matches the grid batch size (1 for a single Grid): projection (B, 3, 3),
+        # cam-to-world (B, 4, 4), depth (B, H, W), features (B, H, W, C), weights
+        # (B, H, W). We integrate one camera per iteration, so B == 1.
         accum_grid, tsdf, weights, features = accum_grid.integrate_tsdf_with_features(
             truncation_margin,
-            projection_matrix.to(dtype),
-            cam_to_world_matrix.to(dtype),
+            projection_matrix.to(dtype).unsqueeze(0),
+            cam_to_world_matrix.to(dtype).unsqueeze(0),
             tsdf,
             features,
             weights,
-            depth_images,
-            feature_images,
-            weight_images,
+            depth_images.unsqueeze(0),
+            feature_images.unsqueeze(0),
+            weight_images.unsqueeze(0),
         )
 
         if show_progress:

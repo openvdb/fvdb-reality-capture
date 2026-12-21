@@ -19,17 +19,35 @@ project = "ƒVDB Reality Capture"
 copyright = "Contributors to the OpenVDB Project"
 author = "Contributors to the OpenVDB Project"
 
-# Stable fvdb-core version shown in installation examples.
-# Updated automatically by fvdb-core's devtools/update-doc-versions.sh during release.
-fvdb_core_stable_version = "0.4.0"
+# -- Stable release metadata ---------------------------------------------------
+# The fvdb-core release that the installation examples target, and the PyTorch,
+# CUDA and Python versions its wheels were built for. Same layout as fvdb-core's
+# docs/conf.py, so fvdb-core's devtools/update-doc-versions.sh maintains it:
+# start-release.sh snapshots it on the release branch from fvdb-core's
+# .github/versions.json, and finish-release.sh checks it before tagging.
+fvdb_core_stable_version = "0.7.0"
+fvdb_core_stable_torch_version = "2.14.1"
+fvdb_core_stable_cuda_versions = ["13.0", "13.2"]
+fvdb_core_stable_python_range = "3.10 - 3.15"
 
 version = fvdb_core_stable_version
 release = fvdb_core_stable_version
 
-rst_prolog = f"""\
-.. |fvdb_core_version_pt210_cu128| replace:: {fvdb_core_stable_version}+pt210.cu128
-.. |fvdb_core_version_pt210_cu130| replace:: {fvdb_core_stable_version}+pt210.cu130
-"""
+_stable_torch_short = "".join(fvdb_core_stable_torch_version.split(".")[:2])
+
+_subs = [
+    f".. |fvdb_core_stable_version| replace:: {fvdb_core_stable_version}",
+    f".. |stable_torch_full_version| replace:: {fvdb_core_stable_torch_version}",
+    f".. |stable_python_range| replace:: {fvdb_core_stable_python_range}",
+    f".. |stable_cuda_versions| replace:: {', '.join(fvdb_core_stable_cuda_versions)}",
+]
+for _cv in fvdb_core_stable_cuda_versions:
+    _tag = f"cu{_cv.replace('.', '')}"
+    _subs.append(f".. |stable_{_tag}_ver| replace:: {_cv}")
+    _subs.append(
+        f".. |fvdb_core_stable_version_{_tag}| replace:: {fvdb_core_stable_version}+pt{_stable_torch_short}.{_tag}"
+    )
+rst_prolog = "\n".join(_subs) + "\n"
 
 
 # -- General configuration ---------------------------------------------------
@@ -37,7 +55,16 @@ rst_prolog = f"""\
 # Add any Sphinx extension module names here, as strings. They can be
 # extensions coming with Sphinx (named 'sphinx.ext.*') or your custom
 # ones.
-extensions = ["sphinx.ext.autodoc", "sphinx.ext.viewcode", "sphinx.ext.napoleon", "myst_parser"]
+extensions = [
+    "sphinx.ext.autodoc",
+    "sphinx.ext.intersphinx",
+    "sphinx.ext.viewcode",
+    "sphinx.ext.napoleon",
+    "myst_parser",
+]
+
+# fvdb is mocked during the docs build; resolve references to it against its published docs.
+intersphinx_mapping = {"fvdb": ("https://fvdb-core.readthedocs.io/latest/", None)}
 
 myst_enable_extensions = [
     "amsmath",
@@ -84,7 +111,6 @@ autodoc_mock_imports = [
     "dlnr_lite",
     "fvdb",
     "open_clip",
-    "point_cloud_utils",
     "pxr",
     "pye57",
     "sam2",

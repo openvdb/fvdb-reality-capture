@@ -7,15 +7,12 @@ import pathlib
 from dataclasses import dataclass
 from typing import Annotated
 
-import numpy as np
-import point_cloud_utils as pcu
-import torch
 import tyro
-from fvdb.types import to_VecNf
 from tyro.conf import arg
 
 from fvdb_reality_capture.cli import BaseCommand
 from fvdb_reality_capture.tools import mesh_from_splats_dlnr
+from fvdb_reality_capture.tools._mesh_io import save_colored_mesh
 
 from ._common import load_camera_metadata, load_splats_from_file
 
@@ -89,8 +86,8 @@ class MeshDLNR(BaseCommand):
     # Path to save the extracted mesh (default is "mesh.ply").
     output_path: Annotated[pathlib.Path, arg(aliases=["-o"])] = pathlib.Path("mesh.ply")
 
-    # Device to use for computation (default is "cuda").
-    device: Annotated[str, arg(aliases=["-d"])] = "cuda"
+    # Device to use for computation (default is "cuda:0").
+    device: Annotated[str, arg(aliases=["-d"])] = "cuda:0"
 
     """
     Extract a mesh from a Gaussian Splat reconstruction.
@@ -138,9 +135,8 @@ class MeshDLNR(BaseCommand):
             show_progress=True,
         )
 
-        v, f, c = v.to(torch.float32).cpu().numpy(), f.cpu().numpy(), c.to(torch.float32).cpu().numpy()
         logger.info(f"Extracted mesh with {v.shape[0]} vertices and {f.shape[0]} faces.")
 
         logger.info(f"Saving mesh to {self.output_path}")
-        pcu.save_mesh_vfc(str(self.output_path), v, f, c)
+        save_colored_mesh(self.output_path, v, f, c)
         logger.info("Mesh saved successfully.")

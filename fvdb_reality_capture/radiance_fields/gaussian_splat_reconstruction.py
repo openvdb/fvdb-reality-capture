@@ -14,20 +14,22 @@ import numpy as np
 import torch
 import torch.nn.functional as nnf
 import torch.utils.data
-from torch.utils import _pytree
 import tqdm
-from fvdb import GaussianSplat3d
-from fvdb.utils.metrics import psnr, ssim
+from fvdb.utils.metrics import fused_l1_ssim_loss, psnr, ssim
 from fvdb.viz import Scene
 from scipy.spatial import cKDTree  # type: ignore
+from torch.utils import _pytree
+from torch.utils.data import default_collate
 
 from fvdb_reality_capture.sfm_scene import SfmScene
-from fvdb_reality_capture.tools import export_splats_to_usdz
+from fvdb_reality_capture.tools import export_splats_to_usd
 
 from ._gaussian_rendering import RenderBackend, make_render_backend
+from ._gaussian_splat_viz import gaussian_splat_to_view_data
 from ._private.lpips import LPIPSLoss
 from ._private.utils import crop_image_batch
 from .camera_pose_adjust import CameraPoseAdjustment
+from .checkpoint import GAUSSIAN_SPLAT_RECONSTRUCTION_METHOD_VERSION
 from .gaussian_splat_dataset import SfmDataset
 from .gaussian_splat_optimizer import (
     BaseGaussianSplatOptimizer,
@@ -37,6 +39,94 @@ from .gaussian_splat_reconstruction_writer import (
     GaussianSplatReconstructionBaseWriter,
     GaussianSplatReconstructionWriter,
 )
+from .gaussian_splatting import GaussianSplat3d
+
+# Each initial gaussian's scale comes from the mean distance to (up to) its 3 nearest neighbors. The k-nearest-neighbor
+# query returns the point itself plus k - 1 neighbors, so k is 4.
+_INIT_KNN_K = 4
+# Initialization needs at least one neighbor per point to estimate a scale.
+_INIT_MIN_POINTS = 2
+
+
+def _collate_cached_sfm_batch(batch: list[dict[str, Any]]) -> dict[str, Any]:
+    """Add a batch dimension to shared rasters without copying their storage.
+
+    This collator is used only for batch-size-one training with an in-memory image
+    cache. Metadata and uncached values retain PyTorch's standard collation behavior.
+    """
+    if len(batch) != 1:
+        return default_collate(batch)
+
+    datum = batch[0]
+    shared_rasters = {
+        key: value
+        for key, value in datum.items()
+        if key in ("image", "mask") and isinstance(value, torch.Tensor) and value.is_shared()
+    }
+    if not shared_rasters:
+        return default_collate(batch)
+
+    collated = default_collate([{key: value for key, value in datum.items() if key not in shared_rasters}])
+    for key, value in shared_rasters.items():
+        collated[key] = value.unsqueeze(0)
+    return collated
+
+
+def _scale_shift_invariant_l1(
+    pred: torch.Tensor, target: torch.Tensor, valid: torch.Tensor, eps: float = 1e-6
+) -> torch.Tensor:
+    """Scale-and-shift invariant L1 loss between ``pred`` and ``target``, per image.
+
+    Each image in the batch is independently normalized by its own median and
+    mean-absolute-deviation over its valid pixels (Ranftl et al., MiDaS); the L1 of the
+    residual is then averaged over valid pixels and over the batch.
+
+    Because the valid-pixel count differs per batch element, normalization is computed
+    per element (a short Python loop over the batch dimension rather than a single
+    vectorized reduction). Batch elements with no valid pixels contribute zero.
+
+    Args:
+        pred (torch.Tensor): Predicted depth, shape ``(B, H, W)``.
+        target (torch.Tensor): Target depth, shape ``(B, H, W)``.
+        valid (torch.Tensor): Boolean validity mask, shape ``(B, H, W)``.
+        eps (float): Lower bound on the MAD denominator to avoid division by zero on
+            constant-depth (or near-empty) crops.
+
+    Returns:
+        loss (torch.Tensor): Scalar L1 loss in normalized depth units, averaged over the
+            batch. Returns zero when no pixels are valid anywhere.
+    """
+    per_image_losses = []
+    for b in range(pred.shape[0]):
+        vb = valid[b]
+        if not vb.any():
+            per_image_losses.append(pred.new_zeros(()))
+            continue
+        p = pred[b][vb]
+        t = target[b][vb]
+        p_med = torch.median(p)
+        t_med = torch.median(t)
+        p_mad = (p - p_med).abs().mean().clamp_min(eps)
+        t_mad = (t - t_med).abs().mean().clamp_min(eps)
+        p_hat = (p - p_med) / p_mad
+        t_hat = (t - t_med) / t_mad
+        per_image_losses.append((p_hat - t_hat).abs().mean())
+    return torch.stack(per_image_losses).mean()
+
+
+def _num_steps_per_epoch(num_training_images: int, batch_size: int) -> int:
+    """Number of optimizer steps in one epoch.
+
+    Each step consumes one minibatch, and the training loader keeps the final partial batch.
+
+    Args:
+        num_training_images (int): Number of images in the training set.
+        batch_size (int): Number of images per optimizer step.
+
+    Returns:
+        num_steps_per_epoch (int): ``ceil(num_training_images / batch_size)``.
+    """
+    return (num_training_images + batch_size - 1) // batch_size
 
 
 @dataclass
@@ -116,6 +206,15 @@ class GaussianSplatReconstructionConfig:
     Default: ``1`` (no cropping, use full images).
     """
 
+    cache_training_images: bool = False
+    """
+    Decode training images and masks once into shared host memory and reuse them across epochs and DataLoader
+    workers. This avoids repeated image decoding but can consume substantial host and shared memory for
+    high-resolution datasets. Validation images are not cached.
+
+    Default: ``False``
+    """
+
     sh_degree: int = 3
     """
     Maximum degree of spherical harmonics to use for each Gaussian's view-dependent color.
@@ -155,6 +254,35 @@ class GaussianSplatReconstructionConfig:
     Weight for sparse depth loss. If you have sparse depth measurements for some pixels in the images, you can set this weight
     to a value greater than 0 to encourage the reconstruction to match those depth measurements.
     Default: ``0.0`` (no sparse depth loss).
+    """
+
+    dense_depth_attribute: str | None = None
+    """
+    Name of a :class:`~fvdb_reality_capture.sfm_scene.DepthMapAttribute` registered on the scene to use as a
+    per-pixel ground-truth depth target. If ``None`` and :attr:`dense_depth_reg` is non-zero, a ``ValueError`` is raised.
+
+    Default: ``None`` (no dense depth supervision).
+    """
+
+    dense_depth_reg: float = 0.0
+    """
+    Weight on the dense depth loss term. The dense loss coexists with :attr:`sparse_depth_reg`; both may be enabled
+    simultaneously. The form of the loss is selected by the :attr:`~DepthMapAttribute.scale` of the referenced attribute:
+
+    - :class:`DepthScale.METRIC` --- direct masked L1 between rendered depth (alpha-corrected) and target depth,
+      both in scene units.
+    - :class:`DepthScale.RELATIVE` --- scale-and-shift invariant L1 (each side normalized by its own per-image
+      median and mean-absolute-deviation, then L1; cf. Ranftl et al., MiDaS). Use this for monocular relative-depth
+      predictions whose absolute scale and offset are arbitrary.
+
+    .. note::
+        For :class:`DepthScale.METRIC` the loss is computed in **scene units**, so a good value for
+        ``dense_depth_reg`` depends on the scale of the scene and must be retuned when the scene units change.
+        For :class:`DepthScale.RELATIVE` the loss is unitless (each image is median/MAD-normalized), so a value
+        chosen for one scene transfers across scenes. This differs from :attr:`sparse_depth_reg`, whose loss is
+        always median-normalized and therefore scene-scale independent.
+
+    Default: ``0.0`` (no dense depth loss).
     """
 
     random_bkgd: bool = False
@@ -325,11 +453,11 @@ class GaussianSplatReconstruction:
     """
     Engine for reconstructing a Gaussian splat radiance field from posed images in an :class:`~fvdb_reality_capture.sfm_scene.sfm_scene.SfmScene`.
 
-    This class implements the reconstruction algorithm using a :class:`fvdb.GaussianSplat3d` model and a differentiable rendering pipeline.
+    This class implements the reconstruction algorithm using a :class:`fvdb_reality_capture.GaussianSplat3d` model and a differentiable rendering pipeline.
 
     The reconstruction process optimizes the parameters of the Gaussian splats to minimize the difference between rendered images and the input images.
     The optimization process can be configured using a :class:`GaussianSplatReconstructionConfig` instance, and the underlying
-    :class:`fvdb.GaussianSplat3d` model can be customized as well.
+    :class:`fvdb_reality_capture.GaussianSplat3d` model can be customized as well.
 
     The reconstruction can also optionally optimize camera poses if they are not accurate, using a simple pose adjustment model which stores a per-camera
     embedding which is decoded into a small change in rotation and translation for each camera.
@@ -345,7 +473,7 @@ class GaussianSplatReconstruction:
 
     The reconstruction process is started by calling the :meth:`reconstruct` method, which runs the optimization loop.
 
-    To get the reconstructed model, use the :meth:`model` attribute, which is a :class:`fvdb.GaussianSplat3d` instance.
+    To get the reconstructed model, use the :meth:`model` attribute, which is a :class:`fvdb_reality_capture.GaussianSplat3d` instance.
 
     You can also get a dictionary of metadata about the reconstruction using the :meth:`reconstruction_metadata` attribute.
     This metadata is useful for downstream tasks such as extracting meshes or exporting to USDZ.
@@ -354,7 +482,7 @@ class GaussianSplatReconstruction:
     These methods allow you to pause and resume reconstructions from checkpoints.
     """
 
-    version = "0.1.0"
+    version = GAUSSIAN_SPLAT_RECONSTRUCTION_METHOD_VERSION
 
     _magic = "GaussianSplattingCheckpoint"
 
@@ -396,7 +524,7 @@ class GaussianSplatReconstruction:
         use_every_n_as_val: int = -1,
         viz_update_interval_epochs: float = 10,
         log_interval_steps: int = 10,
-        device: str | torch.device = "cuda",
+        device: str | torch.device = "cuda:0",
     ):
         """
         Create a :class:`GaussianSplatReconstruction` instance from an :class:`~fvdb_reality_capture.sfm_scene.sfm_scene.SfmScene`, used to reconstruct
@@ -459,15 +587,16 @@ class GaussianSplatReconstruction:
         render_backend = make_render_backend(config.render_backend)
         render_backend.validate_scene_cameras(model, train_dataset, config, torch.device(device))
 
-        # Initialize optimizer
-        max_steps = config.max_epochs * len(train_dataset)
-        optimizer = optimizer_config.make_optimizer(model=model, sfm_scene=train_dataset.sfm_scene)
-        optimizer.reset_learning_rates_and_decay(batch_size=config.batch_size, expected_steps=max_steps)
+        # Decay the learning rate over the optimizer steps the training loop will run.
+        # The loop stops at max_epochs even when max_steps is larger.
+        num_steps_per_epoch = _num_steps_per_epoch(len(train_dataset), config.batch_size)
+        expected_steps = config.max_epochs * num_steps_per_epoch
+        if config.max_steps is not None:
+            expected_steps = min(expected_steps, config.max_steps)
 
-        if config.batch_size > 1:
-            num_steps_per_epoch = int(np.ceil(len(train_dataset) / config.batch_size))
-        else:
-            num_steps_per_epoch = len(train_dataset)
+        # Initialize optimizer
+        optimizer = optimizer_config.make_optimizer(model=model, sfm_scene=train_dataset.sfm_scene)
+        optimizer.reset_learning_rates_and_decay(batch_size=config.batch_size, expected_steps=expected_steps)
 
         # Initialize pose optimizer
         pose_adjust_model, pose_adjust_optimizer, pose_adjust_scheduler = None, None, None
@@ -507,7 +636,7 @@ class GaussianSplatReconstruction:
         viz_scene: Scene | None = None,
         viz_update_interval_epochs: float = 1.0,
         log_interval_steps: int = 10,
-        device: str | torch.device = "cuda",
+        device: str | torch.device = "cuda:0",
     ):
         """
         Load a :class:`GaussianSplatReconstruction` instance from a state dictionary (extracted with the :meth:`state_dict` method).
@@ -613,10 +742,7 @@ class GaussianSplatReconstruction:
             pose_adjust_model_state = cls._move_state_tensors_to_device(state_dict["pose_adjust_model"], device)
             pose_adjust_optimizer_state = cls._move_state_tensors_to_device(state_dict["pose_adjust_optimizer"], device)
             pose_adjust_scheduler_state = cls._move_state_tensors_to_device(state_dict["pose_adjust_scheduler"], device)
-            if config.batch_size > 1:
-                num_steps_per_epoch = int(np.ceil(len(train_indices) / config.batch_size))
-            else:
-                num_steps_per_epoch = len(train_indices)
+            num_steps_per_epoch = _num_steps_per_epoch(len(train_indices), config.batch_size)
             pose_adjust_model, pose_adjust_optimizer, pose_adjust_scheduler = cls._make_pose_optimizer(
                 config, device, sfm_scene.num_images, num_steps_per_epoch
             )
@@ -720,10 +846,43 @@ class GaussianSplatReconstruction:
         self._render_backend = render_backend
 
         self._sfm_scene = sfm_scene
+
+        # Resolve dense-depth supervision: which attribute to load. The comparison form
+        # (direct L1 vs scale-shift invariant) is keyed off the attribute's DepthScale at
+        # loss-evaluation time, not configured separately.
+        dense_depth_load: list[str] = []
+        # Resolve the loss form (direct L1 vs scale-shift invariant) once, here, so the
+        # training loop is a plain boolean check with no per-step import.
+        self._dense_depth_is_relative: bool = False
+        if self.config.dense_depth_reg > 0.0:
+            if self.config.dense_depth_attribute is None:
+                raise ValueError(
+                    "dense_depth_reg > 0 requires dense_depth_attribute to name a DepthMapAttribute "
+                    "registered on the scene."
+                )
+            from fvdb_reality_capture.sfm_scene import DepthMapAttribute, DepthScale
+
+            try:
+                attr = sfm_scene.get_attribute(self.config.dense_depth_attribute)
+            except KeyError:
+                raise ValueError(
+                    f"dense_depth_attribute '{self.config.dense_depth_attribute}' is not registered on the "
+                    f"scene. Available attributes: {sorted(sfm_scene.attributes.keys())}."
+                ) from None
+            if not isinstance(attr, DepthMapAttribute):
+                raise TypeError(
+                    f"Scene attribute '{self.config.dense_depth_attribute}' is "
+                    f"{type(attr).__name__}, expected DepthMapAttribute."
+                )
+            dense_depth_load = [self.config.dense_depth_attribute]
+            self._dense_depth_is_relative = attr.scale == DepthScale.RELATIVE
+
         self._training_dataset = SfmDataset(
             sfm_scene=sfm_scene,
             dataset_indices=train_indices,
             return_visible_points=(self.config.sparse_depth_reg > 0.0),
+            load_attributes=dense_depth_load,
+            cache_images=self.config.cache_training_images,
         )
         self._validation_dataset = SfmDataset(sfm_scene=sfm_scene, dataset_indices=val_indices)
 
@@ -743,7 +902,7 @@ class GaussianSplatReconstruction:
             with torch.no_grad():
                 self._viz_scene.add_gaussian_splat_3d(
                     self._viz_scene_name,
-                    self._model,
+                    gaussian_splat_to_view_data(self._model),
                     tile_size=self._cfg.tile_size,
                     min_radius_2d=self._cfg.min_radius_2d,
                     eps_2d=self._cfg.eps_2d,
@@ -805,14 +964,15 @@ class GaussianSplatReconstruction:
             "pose_adjust_scheduler": self._pose_adjust_scheduler.state_dict() if self._pose_adjust_scheduler else None,
         }
 
-    def save_usdz(self, path: str | pathlib.Path) -> None:
+    def save_usd(self, path: str | pathlib.Path, *, usdz: bool = False) -> None:
         """
-        Save the current Gaussian Splatting model to a USDZ file.
+        Save the current Gaussian Splatting model to a USD file.
 
         Args:
-            path (str | Path): The file path where the USDZ file will be saved.
+            path (str | Path): The file path where the USD file will be saved.
+            usdz (bool): If True, package the export as a ``.usdz`` archive instead of a single ``.usdc`` file.
         """
-        export_splats_to_usdz(self._model, str(path))
+        export_splats_to_usd(self._model, str(path), usdz=usdz)
 
     def save_ply(self, path: str | pathlib.Path) -> None:
         """
@@ -832,6 +992,7 @@ class GaussianSplatReconstruction:
 
         * ``normalization_transform``: The transformation matrix used to normalize the scene.
         * ``camera_to_world_matrices``: The optimized camera-to-world matrices for the images used during reconstruction.
+        * ``image_ids``: Stable SfM image IDs corresponding to ``camera_to_world_matrices``.
         * ``projection_matrices``: The projection matrices for the images used during reconstruction.
         * ``image_sizes``: The sizes of the images used during reconstruction.
         * ``median_depths``: The median depth values (distance from camera to scene) for each image used during reconstruction.
@@ -848,6 +1009,15 @@ class GaussianSplatReconstruction:
         training_camera_to_world_matrices = torch.from_numpy(self._training_dataset.camera_to_world_matrices).to(
             dtype=torch.float32, device=self.device
         )
+        training_image_ids_list = [
+            self._training_dataset.sfm_scene.images[int(index)].image_id for index in self._training_dataset.indices
+        ]
+        if any(image_id < 0 or image_id > np.iinfo(np.uint32).max for image_id in training_image_ids_list):
+            raise ValueError("SfM image IDs must fit in uint32 to be saved in Gaussian PLY metadata.")
+        # Gaussian PLY tensor metadata does not support int64; SfM image IDs are non-negative and
+        # naturally fit the supported uint32 representation. Keep on self.device so it matches the paired
+        # camera_to_world_matrices (both are ordered by self._training_dataset.indices).
+        training_image_ids = torch.tensor(training_image_ids_list, dtype=torch.uint32, device=self.device)
         training_median_depths = torch.from_numpy(self._training_dataset.sfm_scene.median_depth_per_image).to(
             dtype=torch.float32, device=self.device
         )[self._training_dataset.indices]
@@ -862,13 +1032,16 @@ class GaussianSplatReconstruction:
         training_image_sizes = torch.from_numpy(self._training_dataset.image_sizes.astype(np.int32))
         training_camera_models = torch.from_numpy(self._training_dataset.camera_models.astype(np.int32))
         training_distortion_coeffs = torch.from_numpy(self._training_dataset.distortion_coeffs.astype(np.float32))
+        # Keep the normalization transform in float64: for georeferenced (e.g. ECEF -> ENU) scenes its translation
+        # is up to ~6.4e6 m, where float32 spacing reaches 0.5 m.
         normalization_transform = torch.from_numpy(self.training_dataset.sfm_scene.transformation_matrix).to(
-            torch.float32
+            torch.float64
         )
 
         return {
             "normalization_transform": normalization_transform,
             "camera_to_world_matrices": training_camera_to_world_matrices,
+            "image_ids": training_image_ids,
             "projection_matrices": training_projection_matrices,
             "image_sizes": training_image_sizes,
             "camera_models": training_camera_models,
@@ -900,7 +1073,7 @@ class GaussianSplatReconstruction:
         Get the Gaussian Splatting model being optimized.
 
         Returns:
-            model (GaussianSplat3d): The :class:`fvdb.GaussianSplat3d` instance being optimized.
+            model (GaussianSplat3d): The :class:`fvdb_reality_capture.GaussianSplat3d` instance being optimized.
         """
         return self._model
 
@@ -981,7 +1154,7 @@ class GaussianSplatReconstruction:
                             for the Gaussians.
         """
 
-        def _knn(x_np: np.ndarray, k: int = 4) -> torch.Tensor:
+        def _knn(x_np: np.ndarray, k: int) -> torch.Tensor:
             kd_tree = cKDTree(x_np)  # type: ignore
             distances, _ = kd_tree.query(x_np, k=k)
             return torch.from_numpy(distances).to(device=device, dtype=torch.float32)
@@ -991,8 +1164,16 @@ class GaussianSplatReconstruction:
             return (rgb - 0.5) / C0
 
         num_gaussians = training_dataset.points.shape[0]
+        if num_gaussians < _INIT_MIN_POINTS:
+            raise ValueError(
+                f"Cannot initialize a model from {num_gaussians} points; at least {_INIT_MIN_POINTS} are required to "
+                "estimate initial gaussian scales."
+            )
 
-        dist2_avg = (_knn(training_dataset.points, 4)[:, 1:] ** 2).mean(dim=-1)  # [N,]
+        # With fewer than _INIT_KNN_K points, use every other point as a neighbor. Querying for more neighbors than
+        # exist would return infinite distances and so infinite scales.
+        knn_k = min(_INIT_KNN_K, num_gaussians)
+        dist2_avg = (_knn(training_dataset.points, knn_k)[:, 1:] ** 2).mean(dim=-1).clamp_min(1e-7)  # [N,]
         dist_avg = torch.sqrt(dist2_avg)
 
         log_scales = (
@@ -1145,12 +1326,14 @@ class GaussianSplatReconstruction:
             num_workers=8,
             persistent_workers=True,
             pin_memory=True,
+            collate_fn=(
+                _collate_cached_sfm_batch
+                if self.config.batch_size == 1 and self.training_dataset.images_cached
+                else None
+            ),
         )
 
-        if self.config.batch_size > 1:
-            num_steps_per_epoch = np.ceil(len(self.training_dataset) / self.config.batch_size).astype(int)
-        else:
-            num_steps_per_epoch = len(self.training_dataset)
+        num_steps_per_epoch = _num_steps_per_epoch(len(self.training_dataset), self.config.batch_size)
 
         # Calculate total steps, allowing max_steps to override the computed value
         computed_total_steps: int = int(self.config.max_epochs * num_steps_per_epoch)
@@ -1209,12 +1392,11 @@ class GaussianSplatReconstruction:
 
         for epoch in range(start_epoch, self.config.max_epochs):
             for minibatch in trainloader:
-                cam_to_world_mats: torch.Tensor = minibatch["camera_to_world"].to(self.device)  # [B, 4, 4]
-                world_to_cam_mats: torch.Tensor = minibatch["world_to_camera"].to(self.device)  # [B, 4, 4]
-
                 # Camera pose optimization
-                image_ids = minibatch["image_id"].to(self.device)  # [B]
+                image_ids: torch.Tensor | None = None
                 if self.pose_adjust_model is not None:
+                    cam_to_world_mats = minibatch["camera_to_world"].to(self.device)  # [B, 4, 4]
+                    image_ids = minibatch["image_id"].to(self.device)  # [B]
                     if self._global_step == pose_opt_start_step:
                         self._logger.info(
                             f"Starting to optimize camera poses at step {self._global_step:,} (epoch {epoch})"
@@ -1225,14 +1407,16 @@ class GaussianSplatReconstruction:
                         # After pose_opt_stop_iter, don't track gradients through pose adjustment
                         with torch.no_grad():
                             cam_to_world_mats = self.pose_adjust_model(cam_to_world_mats, image_ids)
-                    world_to_cam_mats = torch.linalg.inv(cam_to_world_mats).contiguous()
+                    world_to_cam_mats = torch.linalg.inv_ex(cam_to_world_mats)[0].contiguous()
+                else:
+                    world_to_cam_mats = minibatch["world_to_camera"].to(self.device)  # [B, 4, 4]
 
                 projection_mats = minibatch["projection"].to(self.device)  # [B, 3, 3]
                 camera_models = minibatch["camera_model"]
                 distortion_coeffs = minibatch["distortion_coeffs"]
-                image = minibatch["image"]  # [B, H, W, 3]
+                image = minibatch["image"]  # [B, 3, H, W]
                 mask = minibatch["mask"] if "mask" in minibatch and not self.config.ignore_masks else None
-                image_height, image_width = image.shape[1:3]
+                image_height, image_width = image.shape[-2:]
                 sparse_depth = minibatch["sparse_depth"].to(self.device) if "sparse_depth" in minibatch else None
                 sparse_depth_uv = (
                     minibatch["sparse_depth_uv"].to(self.device, dtype=torch.int32)
@@ -1243,13 +1427,25 @@ class GaussianSplatReconstruction:
                     minibatch["median_depth"].to(self.device) if "median_depth" in minibatch else None
                 )  # [B,]
 
+                dense_depth_key = self.config.dense_depth_attribute
+                if dense_depth_key is not None and dense_depth_key in minibatch:
+                    dense_depth_tgt = minibatch[dense_depth_key].to(self.device)  # [B, H, W]
+                    dense_depth_valid = minibatch[f"{dense_depth_key}_valid"].to(self.device)  # [B, H, W] bool
+                else:
+                    dense_depth_tgt = None
+                    dense_depth_valid = None
+
                 # Progressively use higher spherical harmonic degree as we optimize
                 sh_degree_to_use = min(self._global_step // increase_sh_degree_every_step, self.config.sh_degree)
                 # If you have very large images, you can iterate over disjoint crops and accumulate gradients
                 # If self.optimization_config.crops_per_image is 1, then this just returns the image
-                for pixels, mask_pixels, crop, is_last in crop_image_batch(image, mask, self.config.crops_per_image):
-                    # Actual pixels to compute the loss on, normalized to [0, 1]
-                    pixels: torch.Tensor = pixels.to(device=self.device) / 255.0  # [1, H, W, 3]
+                for pixels, mask_pixels, crop, is_last in crop_image_batch(
+                    image.permute(0, 2, 3, 1), mask, self.config.crops_per_image
+                ):
+                    # Unmasked targets are normalized by the fused loss.
+                    pixels = pixels.permute(0, 3, 1, 2).contiguous()  # [B, 3, H, W]
+                    if mask_pixels is not None:
+                        pixels = pixels.to(device=self.device)
 
                     # Render an image from the gaussian splats
                     # possibly using a crop of the full image
@@ -1275,15 +1471,16 @@ class GaussianSplatReconstruction:
                     if mask_pixels is not None:
                         # set the ground truth pixel values to match render, thus loss is zero at mask pixels and not updated
                         mask_pixels = mask_pixels.to(self.device)
-                        pixels[~mask_pixels] = image.detach()[~mask_pixels]
+                        pixels = pixels / 255.0
+                        pixels.permute(0, 2, 3, 1)[~mask_pixels] = image.detach()[~mask_pixels]
 
-                    # Image losses
-                    l1loss = nnf.l1_loss(image, pixels)
-                    ssimloss = 1.0 - ssim(
-                        image.permute(0, 3, 1, 2).contiguous(),
-                        pixels.permute(0, 3, 1, 2).contiguous(),
+                    # Convert the render once for both losses; targets are already contiguous NCHW.
+                    image_nchw = image.permute(0, 3, 1, 2).contiguous()
+                    if mask_pixels is None:
+                        pixels = torch.ops.fvdb._copy_image_to_device.default(pixels, self.device)
+                    loss = fused_l1_ssim_loss(
+                        image_nchw, pixels, self.config.ssim_lambda, normalize_target=mask_pixels is None
                     )
-                    loss = torch.lerp(l1loss, ssimloss, self.config.ssim_lambda)  # type: ignore
 
                     # Apply any additional regularization to the model for the given
                     # optimizer.
@@ -1307,10 +1504,38 @@ class GaussianSplatReconstruction:
                             sparse_depth = sparse_depth / median_depths.unsqueeze(1)  # Normalize by median depth
 
                             depth_loss = nnf.l1_loss(pred_depth, sparse_depth) * self.config.sparse_depth_reg
+                            loss = loss + depth_loss
                     else:
                         depth_loss = 0.0
 
-                    loss = loss + depth_loss
+                    # Dense depth loss (from a DepthMapAttribute on the scene).
+                    if dense_depth_tgt is not None and self.config.dense_depth_reg > 0.0:
+                        if self.config.batch_size > 1:
+                            raise NotImplementedError("Dense depth loss is not implemented for batch_size > 1.")
+                        if render_outputs.depth is None:
+                            raise RuntimeError("Model did not render depth channel, but dense depth loss is enabled.")
+                        cx, cy, cw, ch = crop
+                        gt_depth_crop = dense_depth_tgt[:, cy : cy + ch, cx : cx + cw]
+                        gt_valid_crop = dense_depth_valid[:, cy : cy + ch, cx : cx + cw]
+                        pred_dense_depth = render_outputs.depth[..., 0] / torch.clamp(
+                            render_outputs.alpha[..., 0], min=1e-6
+                        )  # [B, h, w]
+                        if self._dense_depth_is_relative:
+                            dense_depth_loss = (
+                                _scale_shift_invariant_l1(pred_dense_depth, gt_depth_crop, gt_valid_crop)
+                                * self.config.dense_depth_reg
+                            )
+                        else:
+                            valid_mask = gt_valid_crop.float()
+                            valid_count = valid_mask.sum().clamp(min=1.0)
+                            dense_depth_loss = (
+                                (torch.abs(pred_dense_depth - gt_depth_crop) * valid_mask).sum()
+                                / valid_count
+                                * self.config.dense_depth_reg
+                            )
+                        loss = loss + dense_depth_loss
+                    else:
+                        dense_depth_loss = 0.0
 
                     # If you're optimizing poses, regularize the pose parameters so the poses
                     # don't drift too far from the initial values
@@ -1318,6 +1543,7 @@ class GaussianSplatReconstruction:
                         self.pose_adjust_model is not None
                         and pose_opt_start_step <= self._global_step < pose_opt_stop_step
                     ):
+                        assert image_ids is not None
                         pose_params = self.pose_adjust_model.pose_embeddings(image_ids)
                         pose_reg = torch.mean(torch.abs(pose_params))
                         loss = loss + self.config.pose_opt_reg * pose_reg
@@ -1349,12 +1575,12 @@ class GaussianSplatReconstruction:
                 # If you enabled pose optimization, step the pose optimizer if we performed a
                 # pose update this iteration
                 if self.config.optimize_camera_poses and pose_opt_start_step <= self._global_step < pose_opt_stop_step:
-                    assert (
-                        self.pose_adjust_optimizer is not None
-                    ), "Pose optimizer should be initialized if pose optimization is enabled."
-                    assert (
-                        self.pose_adjust_scheduler is not None
-                    ), "Pose scheduler should be initialized if pose optimization is enabled."
+                    assert self.pose_adjust_optimizer is not None, (
+                        "Pose optimizer should be initialized if pose optimization is enabled."
+                    )
+                    assert self.pose_adjust_scheduler is not None, (
+                        "Pose scheduler should be initialized if pose optimization is enabled."
+                    )
                     self.pose_adjust_optimizer.step()
                     self.pose_adjust_scheduler.step()
                     self.pose_adjust_optimizer.zero_grad(set_to_none=True)
@@ -1372,12 +1598,15 @@ class GaussianSplatReconstruction:
                     mem_allocated = torch.cuda.memory_allocated(self.device) / (1024**3)
                     mem_reserved = torch.cuda.memory_reserved(self.device) / (1024**3)
                     self._writer.log_metric(self._global_step, f"{log_tag}/loss", loss.item())
-                    self._writer.log_metric(self._global_step, f"{log_tag}/l1loss", l1loss.item())
-                    self._writer.log_metric(self._global_step, f"{log_tag}/ssimloss", ssimloss.item())
                     self._writer.log_metric(
                         self._global_step,
                         f"{log_tag}/depth_loss",
                         depth_loss if isinstance(depth_loss, float) else depth_loss.item(),
+                    )
+                    self._writer.log_metric(
+                        self._global_step,
+                        f"{log_tag}/dense_depth_loss",
+                        dense_depth_loss if isinstance(dense_depth_loss, float) else dense_depth_loss.item(),
                     )
                     self._writer.log_metric(self._global_step, f"{log_tag}/num_gaussians", self.model.num_gaussians)
                     self._writer.log_metric(self._global_step, f"{log_tag}/sh_degree", sh_degree_to_use)
@@ -1392,7 +1621,7 @@ class GaussianSplatReconstruction:
                         self._logger.info(f"Updating visualization at step {self._global_step:,}")
                         self._viz_scene.add_gaussian_splat_3d(
                             self._viz_scene_name,
-                            self.model,
+                            gaussian_splat_to_view_data(self.model),
                             tile_size=self._cfg.tile_size,
                             min_radius_2d=self._cfg.min_radius_2d,
                             eps_2d=self._cfg.eps_2d,
@@ -1472,10 +1701,11 @@ class GaussianSplatReconstruction:
             projection_matrices = data["projection"].to(device)
             camera_models = data["camera_model"].to(device)
             distortion_coeffs = data["distortion_coeffs"].to(device)
-            ground_truth_image = data["image"].to(device) / 255.0
+            ground_truth_image = data["image"].to(device) / 255.0  # [B, 3, H, W]
+            ground_truth_image_hwc = ground_truth_image.permute(0, 2, 3, 1)
             mask_pixels = data["mask"] if "mask" in data and not self.config.ignore_masks else None
 
-            height, width = ground_truth_image.shape[1:3]
+            height, width = ground_truth_image.shape[-2:]
 
             torch.cuda.synchronize()
             tic = time.time()
@@ -1504,13 +1734,14 @@ class GaussianSplatReconstruction:
             if mask_pixels is not None:
                 # set the ground truth pixel values to match render, thus loss is zero at mask pixels and not updated
                 mask_pixels = mask_pixels.to(self.device)
-                ground_truth_image[~mask_pixels] = predicted_image.detach()[~mask_pixels]
+                ground_truth_image_hwc[~mask_pixels] = predicted_image.detach()[~mask_pixels]
 
             # Save images
             self._writer.save_image(self._global_step, f"{log_tag}/predicted_image{i:04d}.jpg", predicted_image)
-            self._writer.save_image(self._global_step, f"{log_tag}/ground_truth_image{i:04d}.jpg", ground_truth_image)
+            self._writer.save_image(
+                self._global_step, f"{log_tag}/ground_truth_image{i:04d}.jpg", ground_truth_image_hwc
+            )
 
-            ground_truth_image = ground_truth_image.permute(0, 3, 1, 2).contiguous()  # [1, 3, H, W]
             predicted_image = predicted_image.permute(0, 3, 1, 2).contiguous()  # [1, 3, H, W]
             metrics["psnr"].append(psnr(predicted_image, ground_truth_image))
             metrics["ssim"].append(ssim(predicted_image, ground_truth_image))

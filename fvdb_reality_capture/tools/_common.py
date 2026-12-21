@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 import torch
-from fvdb import CameraModel
 from fvdb.types import (
     NumericMaxRank2,
     NumericMaxRank3,
@@ -10,6 +9,8 @@ from fvdb.types import (
     to_Mat44fBatch,
     to_Vec2iBatch,
 )
+
+from ..enums import CameraModel
 
 
 def validate_pinhole_camera_models(
@@ -20,10 +21,10 @@ def validate_pinhole_camera_models(
 
     Some downstream pipelines in reality-capture consume rendered depth images and then unproject
     them using only a perspective projection matrix. Those paths currently support
-    :class:`fvdb.CameraModel.PINHOLE` cameras exclusively.
+    :class:`fvdb_reality_capture.CameraModel.PINHOLE` cameras exclusively.
 
     Args:
-        camera_models (torch.Tensor | None): Optional integer-encoded ``fvdb.CameraModel`` values.
+        camera_models (torch.Tensor | None): Optional integer-encoded ``fvdb_reality_capture.CameraModel`` values.
         num_cameras (int): Expected number of camera models.
         operation_name (str): Name of the calling operation for the error message.
 

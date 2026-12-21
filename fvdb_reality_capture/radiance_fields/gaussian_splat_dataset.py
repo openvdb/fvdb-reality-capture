@@ -10,8 +10,10 @@ import numpy as np
 import torch
 import torch.utils.data
 import torchvision
+import tqdm
 
 from fvdb_reality_capture.sfm_scene import (
+    DepthMapAttribute,
     PerImageRasterAttribute,
     PerImageValueAttribute,
     SfmCameraMetadata,
@@ -27,8 +29,8 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
     This class provides an interface to load and manipulate datasets from SfM pipelines
     (e.g. those generated from COLMAP).
 
-    Each item in the dataset is an image with a corresponding camera pose, projection matrix,
-    and optionally mask and depth information.
+    Each item in the dataset is a contiguous CHW image with a corresponding camera pose,
+    projection matrix, and optionally HW mask and depth information.
 
     The class also provides methods to access camera to world matrices, projection matrices,
     scene scale, and 3D points within the SFM scene.
@@ -44,6 +46,7 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
         patch_size: int | None = None,
         return_visible_points: bool = False,
         load_attributes: list[str] | None = None,
+        cache_images: bool = False,
     ):
         """
         Create a new SfmDataset instance.
@@ -56,6 +59,9 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
             load_attributes: Optional list of custom attribute names to load and include in each datum.
                 For :class:`PerImageRasterAttribute`, the raster file is loaded and included as a tensor.
                 For :class:`PerImageValueAttribute`, the in-memory value is included directly.
+            cache_images: If True, decode the dataset's images and masks once into shared host memory.
+                DataLoader worker processes then reuse the same read-only tensors instead of decoding the files
+                on every epoch. This can require substantial shared memory for high-resolution datasets.
         """
         self._logger = logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
 
@@ -69,6 +75,8 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
             "projection",
             "camera_to_world",
             "world_to_camera",
+            "camera_model",
+            "distortion_coeffs",
             "image",
             "image_id",
             "image_path",
@@ -78,12 +86,29 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
             "sparse_depth",
             "sparse_depth_uv",
         }
+        # Validate that every key each attribute will emit into the datum dict is
+        # unique -- both against the reserved dataset keys and against keys emitted by
+        # other requested attributes. A DepthMapAttribute emits both `<name>` and
+        # `<name>_valid`, so e.g. requesting both "depth" and "depth_valid" would have
+        # the former clobber the latter in __getitem__.
+        emitted_by: dict[str, str] = {}
         for name in self._load_attributes:
-            if name in _RESERVED_KEYS:
-                raise ValueError(
-                    f"Attribute name '{name}' collides with a reserved dataset key. "
-                    f"Reserved keys: {sorted(_RESERVED_KEYS)}"
-                )
+            attr = self._sfm_scene.get_attribute(name)  # raises KeyError if not registered
+            keys = [name]
+            if isinstance(attr, DepthMapAttribute):
+                keys.append(f"{name}_valid")
+            for key in keys:
+                if key in _RESERVED_KEYS:
+                    raise ValueError(
+                        f"Attribute '{name}' would emit dataset key '{key}', which collides with a "
+                        f"reserved dataset key. Reserved keys: {sorted(_RESERVED_KEYS)}"
+                    )
+                if key in emitted_by:
+                    raise ValueError(
+                        f"Attribute '{name}' would emit dataset key '{key}', which is already emitted "
+                        f"by attribute '{emitted_by[key]}'. Rename one of the attributes to avoid the collision."
+                    )
+                emitted_by[key] = name
 
         # If you specified image indices, we'll filter the dataset to only include those images.
         if dataset_indices is None:
@@ -97,6 +122,77 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
         dataset_indices = dataset_indices.astype(np.int64)
 
         self._indices: np.ndarray = dataset_indices
+        self._cached_images: dict[str, torch.Tensor] | None = None
+        self._cached_masks: dict[str, torch.Tensor] | None = None
+        if cache_images:
+            self._cache_images()
+
+    @staticmethod
+    def _decode_raster(path: str, *, is_mask: bool) -> torch.Tensor:
+        """Decode a CHW image or HW mask into a contiguous CPU tensor."""
+        path_lower = path.lower()
+        if path_lower.endswith((".jpg", ".jpeg", ".png")):
+            encoded = torchvision.io.read_file(path)
+            mode = torchvision.io.ImageReadMode.UNCHANGED if is_mask else torchvision.io.ImageReadMode.RGB
+            raster = torchvision.io.decode_image(encoded, mode=mode)
+            if is_mask:
+                raster = raster[0]
+        else:
+            raster_np = cv2.imread(path, cv2.IMREAD_GRAYSCALE if is_mask else cv2.IMREAD_UNCHANGED)
+            assert raster_np is not None, f"Failed to load {'mask' if is_mask else 'image'}: {path}"
+            if not is_mask:
+                raster_np = cv2.cvtColor(raster_np, cv2.COLOR_BGR2RGB)
+            raster = torch.from_numpy(raster_np)
+            if not is_mask:
+                raster = raster.permute(2, 0, 1)
+        return raster.contiguous()
+
+    @classmethod
+    def _decode_image(cls, path: str) -> torch.Tensor:
+        """Decode an image into a contiguous CHW RGB tensor on the CPU."""
+        return cls._decode_raster(path, is_mask=False)
+
+    @classmethod
+    def _decode_mask(cls, path: str) -> torch.Tensor:
+        """Decode a mask into a contiguous HW boolean tensor on the CPU."""
+        return (cls._decode_raster(path, is_mask=True) > 127).contiguous()
+
+    def _cache_images(self) -> None:
+        """Decode this dataset's images and masks into read-only shared-memory tensors."""
+        unique_indices = list(dict.fromkeys(self._indices.tolist()))
+        self._logger.info(f"Caching {len(unique_indices):,} decoded images in shared host memory.")
+
+        cached_images: dict[str, torch.Tensor] = {}
+        cached_masks: dict[str, torch.Tensor] = {}
+
+        try:
+            progress = tqdm.tqdm(unique_indices, unit="imgs", desc="Caching decoded training images")
+            for index in progress:
+                image_meta = self._sfm_scene.images[index]
+                if image_meta.image_path not in cached_images:
+                    cached_images[image_meta.image_path] = self._decode_image(image_meta.image_path).share_memory_()
+
+                if image_meta.mask_path != "" and image_meta.mask_path not in cached_masks:
+                    cached_masks[image_meta.mask_path] = self._decode_mask(image_meta.mask_path).share_memory_()
+        except RuntimeError as error:
+            raise RuntimeError(
+                "Failed to cache decoded training images in shared memory. Increase the host/shared-memory "
+                "capacity or disable cache_training_images."
+            ) from error
+
+        self._cached_images = cached_images
+        self._cached_masks = cached_masks
+        image_bytes = sum(image.numel() * image.element_size() for image in cached_images.values())
+        mask_bytes = sum(mask.numel() * mask.element_size() for mask in cached_masks.values())
+        self._logger.info(
+            f"Cached {len(cached_images):,} decoded images and {len(cached_masks):,} masks "
+            f"using {(image_bytes + mask_bytes) / 2**30:.2f} GiB of shared host memory."
+        )
+
+    @property
+    def images_cached(self) -> bool:
+        """Whether images for this dataset are cached in shared host memory."""
+        return self._cached_images is not None
 
     @property
     def sfm_scene(self) -> SfmScene:
@@ -181,7 +277,7 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
         Get the canonical camera model for each image in the dataset.
 
         Returns:
-            np.ndarray: An array of integer-encoded ``fvdb.CameraModel`` values.
+            np.ndarray: An array of integer-encoded ``fvdb_reality_capture.CameraModel`` values.
         """
         return np.array(
             [int(self._sfm_scene.images[i].camera_metadata.camera_model) for i in self._indices],
@@ -229,9 +325,9 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
         visible_points = set()
         for idx in self._indices:
             image_meta: SfmPosedImageMetadata = self._sfm_scene.images[idx]
-            assert (
-                image_meta.point_indices is not None
-            ), "SfmScene.has_visible_point_indices is True but image has no point indices"
+            assert image_meta.point_indices is not None, (
+                "SfmScene.has_visible_point_indices is True but image has no point indices"
+            )
             visible_points.update(image_meta.point_indices.tolist())
         return np.array(list(visible_points))
 
@@ -274,7 +370,7 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
          - projection: The projection matrix for the camera.
          - camera_to_world: The camera to world transformation matrix.
          - world_to_camera: The world to camera transformation matrix.
-         - image: The image tensor.
+         - image: The contiguous CHW image (a tensor when cached, otherwise a NumPy array).
          - image_id: The global index of the image in the ``SfmScene``.
          - image_path: The file path of the image.
          - points (Optional): The projected points in the image (if return_visible_points is True).
@@ -291,31 +387,21 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
         image_meta: SfmPosedImageMetadata = self._sfm_scene.images[index]
         camera_meta: SfmCameraMetadata = image_meta.camera_metadata
 
-        if image_meta.image_path.endswith(".jpg") or image_meta.image_path.endswith(".jpeg"):
-            data = torchvision.io.read_file(image_meta.image_path)
-            image = torchvision.io.decode_jpeg(data, device="cpu")
-            assert isinstance(image, torch.Tensor)
-            image = image.permute(1, 2, 0).numpy()
-        elif image_meta.image_path.endswith(".png"):
-            data = torchvision.io.read_file(image_meta.image_path)
-            image = torchvision.io.decode_png(data).permute(1, 2, 0).numpy()
+        if self._cached_images is not None:
+            image: torch.Tensor | np.ndarray = self._cached_images[image_meta.image_path]
         else:
-            image = cv2.imread(image_meta.image_path, cv2.IMREAD_UNCHANGED)
-            assert image is not None, f"Failed to load image: {image_meta.image_path}"
-            image = cv2.cvtColor(image, cv2.COLOR_BGR2RGB)
-
-        if image.ndim == 2:
-            image = image[:, :, None]
+            image = self._decode_image(image_meta.image_path).numpy()
         projection_matrix = camera_meta.projection_matrix.copy()
         camera_to_world_matrix = image_meta.camera_to_world_matrix.copy()
         world_to_camera_matrix = image_meta.world_to_camera_matrix.copy()
 
         if self.patch_size is not None:
             # Random crop.
-            h, w = image.shape[:2]
+            h, w = image.shape[-2:]
             x = np.random.randint(0, max(w - self.patch_size, 1))
             y = np.random.randint(0, max(h - self.patch_size, 1))
-            image = image[y : y + self.patch_size, x : x + self.patch_size]
+            image = image[:, y : y + self.patch_size, x : x + self.patch_size]
+            image = image.contiguous() if isinstance(image, torch.Tensor) else np.ascontiguousarray(image)
             projection_matrix[0, 2] -= x
             projection_matrix[1, 2] -= y
 
@@ -336,16 +422,10 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
 
         # If you passed in masks, we'll set set these in the data dictionary
         if image_meta.mask_path != "":
-            if image_meta.mask_path.endswith(".jpg") or image_meta.mask_path.endswith(".jpeg"):
-                img_data = torchvision.io.read_file(image_meta.mask_path)
-                mask = torchvision.io.decode_jpeg(img_data, device="cpu")[0].numpy()
-            elif image_meta.mask_path.endswith(".png"):
-                img_data = torchvision.io.read_file(image_meta.mask_path)
-                mask = torchvision.io.decode_png(img_data)[0].numpy()
+            if self._cached_masks is not None:
+                mask: torch.Tensor | np.ndarray = self._cached_masks[image_meta.mask_path]
             else:
-                mask = cv2.imread(image_meta.mask_path, cv2.IMREAD_GRAYSCALE)
-                assert mask is not None, f"Failed to load mask: {image_meta.mask_path}"
-            mask = mask > 127
+                mask = self._decode_mask(image_meta.mask_path).numpy()
 
             data["mask_path"] = image_meta.mask_path
             data["mask"] = mask
@@ -364,9 +444,9 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
             # filter out points outside the image
             selector = (
                 (points[:, 0] >= 0)
-                & (points[:, 0] < image.shape[1])
+                & (points[:, 0] < image.shape[2])
                 & (points[:, 1] >= 0)
-                & (points[:, 1] < image.shape[0])
+                & (points[:, 1] < image.shape[1])
                 & (depths > 0)
             )
             points = points[selector]
@@ -378,7 +458,16 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
 
         for attr_name in self._load_attributes:
             attr = self._sfm_scene.get_attribute(attr_name)
-            if isinstance(attr, PerImageRasterAttribute):
+            if isinstance(attr, DepthMapAttribute):
+                depth_np, valid_np = attr.load_depth(index)
+                depth = torch.from_numpy(depth_np).contiguous()
+                valid = torch.from_numpy(valid_np).contiguous()
+                if self.patch_size is not None:
+                    depth = depth[y : y + self.patch_size, x : x + self.patch_size]
+                    valid = valid[y : y + self.patch_size, x : x + self.patch_size]
+                data[attr_name] = depth
+                data[f"{attr_name}_valid"] = valid
+            elif isinstance(attr, PerImageRasterAttribute):
                 path = attr.paths[index]
                 if path.endswith(".npy"):
                     raster = torch.from_numpy(np.load(path))

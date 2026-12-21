@@ -9,10 +9,10 @@ from typing import Any, Callable
 
 import numpy as np
 import torch
-from fvdb import GaussianSplat3d
 
 from fvdb_reality_capture.radiance_fields.base_gaussian_splat_optimizer import (
     BaseGaussianSplatOptimizer,
+    gaussian_scale_regularization_loss,
     splat_optimizer,
 )
 from fvdb_reality_capture.radiance_fields.gaussian_splat_optimizer import (
@@ -20,6 +20,8 @@ from fvdb_reality_capture.radiance_fields.gaussian_splat_optimizer import (
     GaussianSplatOptimizerConfig,
 )
 from fvdb_reality_capture.sfm_scene.sfm_scene import SfmScene
+
+from .gaussian_splatting import GaussianSplat3d
 
 
 @dataclass
@@ -62,7 +64,7 @@ class GaussianSplatOptimizerMCMCConfig(GaussianSplatOptimizerConfig):
     for relocated/duplicated Gaussians.
 
     This controls the size of the binomial coefficient lookup table passed into
-    :meth:`fvdb.GaussianSplat3d.relocate_gaussians`.
+    :meth:`fvdb_reality_capture.GaussianSplat3d.relocate_gaussians`.
 
     Default: ``51``.
     """
@@ -79,10 +81,7 @@ class GaussianSplatOptimizerMCMCConfig(GaussianSplatOptimizerConfig):
 
     scale_regularization: float = 0.01
     """
-    Weight for scale regularization loss :math:`L_{scale} = \\frac{1}{N} \\sum_i |scale_i|`.
-
-    This loss encourages the scales of the Gaussians to be small, which in turn encourages Gaussians to
-    disapear in areas where they are not needed.
+    Weight for scale regularization. This overrides the base optimizer default for MCMC optimization.
 
     Default: ``0.01``.
     """
@@ -99,7 +98,7 @@ class GaussianSplatOptimizerMCMCConfig(GaussianSplatOptimizerConfig):
 class GaussianSplatOptimizerMCMC(BaseGaussianSplatOptimizer):
     """
     MCMC optimizer for Gaussian Splat radiance fields.
-    The optimizer uses an MCMC sampler to optimize the parameters of a ``fvdb.GaussianSplat3d`` model, and
+    The optimizer uses an MCMC sampler to optimize the parameters of a ``fvdb_reality_capture.GaussianSplat3d`` model, and
     provides utilities to refine the model by inserting and deleting Gaussians based on their contribution to the
     optimization. The tools here mostly follow the algorithm in the Gaussian Splatting as Markov Chain Monte Carlo (MCMC)
     [paper](https://arxiv.org/abs/2404.09591).
@@ -366,12 +365,13 @@ class GaussianSplatOptimizerMCMC(BaseGaussianSplatOptimizer):
             reg_loss (torch.Tensor): A scalar tensor representing the regularization loss.
         """
 
-        # Rgularize opacity to ensure Gaussian's don't become too opaque
+        # Regularize opacity to ensure Gaussians don't become too opaque.
         loss = self._config.opacity_regularization * self._model.opacities.mean()
 
-        # Regularize scales to ensure Gaussians don't become too large
-        loss = loss + self._config.scale_regularization * self._model.scales.mean()
-
+        loss = loss + gaussian_scale_regularization_loss(
+            self._model.log_scales,
+            scale_regularization=self._config.scale_regularization,
+        )
         return loss
 
     @staticmethod
@@ -612,11 +612,10 @@ class GaussianSplatOptimizerMCMC(BaseGaussianSplatOptimizer):
 
         self._means_lr_decay_exponent = 0.01 ** (1.0 / expected_steps)
 
-        # Scale the learning rate and momentum parameters (epsilon, betas) based on batch size,
-        # reference: https://www.cs.princeton.edu/~smalladi/blog/2024/01/22/SDEs-ScalingRules/
-        # Note that this will not make the training exactly equivalent to the original INRIA
-        # Gaussian splat implementation.
-        # See https://arxiv.org/pdf/2402.18824v1 for more details.
+        # Scale the learning rate and momentum parameters (epsilon, betas) based on batch size.
+        # The learning rate and betas are scaled following the scheme proposed in
+        # https://arxiv.org/abs/2406.18533. Epsilon is rescaled based on
+        # https://www.cs.princeton.edu/~smalladi/blog/2024/01/22/SDEs-ScalingRules/
         lr_batch_rescale = math.sqrt(float(batch_size))
 
         # Store learning rates in a dictionary so we can look them up
@@ -630,7 +629,7 @@ class GaussianSplatOptimizerMCMC(BaseGaussianSplatOptimizer):
             "shN": self._config.shN_lr * lr_batch_rescale,
         }
 
-        rescaled_betas = (1.0 - batch_size * (1.0 - 0.9), 1.0 - batch_size * (1.0 - 0.999))
+        rescaled_betas = (math.pow(0.9, float(batch_size)), math.pow(0.999, float(batch_size)))
         for param_group in self._optimizer.param_groups:
             param_group["betas"] = rescaled_betas
             param_group["lr"] = reset_lr_values[param_group["name"]]

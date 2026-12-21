@@ -11,12 +11,17 @@ import numpy as np
 import torch
 import torch.nn.functional as nnf
 import torch.optim
-from fvdb import GaussianSplat3d, morton
+from fvdb import morton
 from scipy.special import logit
 
 from fvdb_reality_capture.sfm_scene import SfmScene, SpatialScaleMode
 
-from .base_gaussian_splat_optimizer import BaseGaussianSplatOptimizer, splat_optimizer
+from .base_gaussian_splat_optimizer import (
+    BaseGaussianSplatOptimizer,
+    gaussian_scale_regularization_loss,
+    splat_optimizer,
+)
+from .gaussian_splatting import GaussianSplat3d
 
 
 class InsertionGrad2dThresholdMode(str, Enum):
@@ -64,6 +69,14 @@ class GaussianSplatOptimizerConfig:
     """
     Initial scale of each Gaussian. This controls the initial size of the Gaussians in the scene.
     Each Gaussian's covariance matrix will be initialized to a diagonal matrix with this value on the diagonal.
+    """
+
+    scale_regularization: float = 0.0
+    """
+    Weight for scale regularization. The loss is the mean of the three linear scales of all Gaussians and continuously
+    discourages Gaussians from growing large.
+
+    Default: ``0.0`` (disabled).
     """
 
     max_gaussians: int = -1
@@ -231,6 +244,10 @@ class GaussianSplatOptimizerConfig:
     Learning rate for the specular spherical harmonics (order > 0).
     """
 
+    def __post_init__(self) -> None:
+        if not math.isfinite(self.scale_regularization) or self.scale_regularization < 0.0:
+            raise ValueError("scale_regularization must be finite and >= 0.0")
+
     def make_optimizer(self, model: GaussianSplat3d, sfm_scene: SfmScene) -> BaseGaussianSplatOptimizer:
         return GaussianSplatOptimizer.from_model_and_scene(
             model=model,
@@ -244,7 +261,7 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
     """
     Optimizer for reconstructing a scene using Gaussian Splat radiance fields over a collection of posed images.
 
-    The optimizer uses an Adam optimizer to optimize the parameters of a ``fvdb.GaussianSplat3d`` model, and
+    The optimizer uses an Adam optimizer to optimize the parameters of a ``fvdb_reality_capture.GaussianSplat3d`` model, and
     provides utilities to refine the model by inserting and deleting Gaussians based on their contribution to the
     optimization. The tools here mostly follow the algorithm in the original Gaussian Splatting paper
     (https://arxiv.org/abs/2308.04079).
@@ -361,11 +378,10 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
 
         self._means_lr_decay_exponent = 0.01 ** (1.0 / expected_steps)
 
-        # Scale the learning rate and momentum parameters (epsilon, betas) based on batch size,
-        # reference: https://www.cs.princeton.edu/~smalladi/blog/2024/01/22/SDEs-ScalingRules/
-        # Note that this will not make the training exactly equivalent to the original INRIA
-        # Gaussian splat implementation.
-        # See https://arxiv.org/pdf/2402.18824v1 for more details.
+        # Scale the learning rate and momentum parameters (epsilon, betas) based on batch size.
+        # The learning rate and betas are scaled following the scheme proposed in
+        # https://arxiv.org/abs/2406.18533. Epsilon is rescaled based on
+        # https://www.cs.princeton.edu/~smalladi/blog/2024/01/22/SDEs-ScalingRules/
         lr_batch_rescale = math.sqrt(float(batch_size))
 
         # Store learning rates in a dictionary so we can look them up
@@ -379,7 +395,7 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
             "shN": self._config.shN_lr * lr_batch_rescale,
         }
 
-        rescaled_betas = (1.0 - batch_size * (1.0 - 0.9), 1.0 - batch_size * (1.0 - 0.999))
+        rescaled_betas = (math.pow(0.9, float(batch_size)), math.pow(0.999, float(batch_size)))
         for param_group in self._optimizer.param_groups:
             param_group["betas"] = rescaled_betas
             param_group["lr"] = reset_lr_values[param_group["name"]]
@@ -686,12 +702,15 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
 
     def regularization_loss(self) -> torch.Tensor:
         """
-        No-op regularization loss for the basic optimizer.
+        Compute scale regularization for the current model.
 
         Returns:
-            regularization_loss (torch.Tensor): A zero tensor.
+            regularization_loss (torch.Tensor): A scalar regularization loss.
         """
-        return torch.zeros((), device=self._model.means.device)
+        return gaussian_scale_regularization_loss(
+            self._model.log_scales,
+            scale_regularization=self._config.scale_regularization,
+        )
 
     @torch.no_grad()
     def _reset_opacities(self):

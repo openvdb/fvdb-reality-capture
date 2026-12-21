@@ -3,7 +3,7 @@
 In this notebook, we'll walk through how to reconstruct a Gaussian Splat radiance field, and high quality triangle mesh from an input drone capture. The capture consists of a collection of posed images along with sparse points.  We'll show how you can visualize this radiance field interactively in a notebook or browser, how to save the radiance field to common formats like PLY and USDZ, and how to use the radiance field to construct a high quality triangle mesh. Along the way, we'll get a tour of the basic components of the `fvdb_reality_capture` library.
 
 The notebook walks through a common reality capture pipeline like in the figure below:
-<img src="https://fvdb-data.s3.us-east-2.amazonaws.com/fvdb-reality-capture/meshing_med.gif"
+<img src="https://d184pg3x235vug.cloudfront.net/fvdb-reality-capture/meshing_med.gif"
        alt="Reality Capture Pipeline"
        style="display: block; margin-left: auto; margin-right: auto; width: 100%; margin-top: -4em; margin-bottom: -2em" />
 
@@ -14,9 +14,9 @@ Before we get started, let's import the pacakges we need. Here's an overview of 
 * `logging`
     - We'll use the built-in Python `logging` module, and call `logging.basicConfig()` which will cause functions within `fvdb_reality_capture` to log to stdout. You don't have to enable this, but it's useful to see what's happening under the hood.
 * `fvdb`
-    - We use `fvdb` for the underlying Gaussian splat data structure (`fvdb.GaussianSplat3d`) which provides fast and scalable rendering, and for interactive visualization (using the `fvdb.viz`) module.
+    - We use `fvdb` for the low-level GPU kernels and interactive visualization (using the `fvdb.viz`) module.
 * `fvdb_reality_capture`
-    - We use this for core algorithms that reconstruct scenes from sensors help us read and process capture data (Duh!)
+    - We use this for the Gaussian splat data structure (`frc.GaussianSplat3d`), fast and scalable rendering, and core algorithms that reconstruct scenes from sensors and help us read and process capture data.
 
 
 
@@ -58,7 +58,7 @@ frc.tools.download_example_data(dataset="safety_park", download_path="./data")
     Viewer Info: Running on server 127.0.0.1:8080
 
 
-    2025-10-19 17:35:13,310 - fvdb_reality_capture.tools._download_example_data.download_example_data - INFO - Downloading dataset safety_park from https://fvdb-data.s3.us-east-2.amazonaws.com/fvdb-reality-capture/safety_park.zip to data/safety_park/safety_park.zip
+    2025-10-19 17:35:13,310 - fvdb_reality_capture.tools._download_example_data.download_example_data - INFO - Downloading dataset safety_park from https://d184pg3x235vug.cloudfront.net/fvdb-reality-capture/safety_park.zip to data/safety_park/safety_park.zip
     Downloading dataset safety_park: 100%|██████████| 1.05G/1.05G [00:50<00:00, 21.0MB/s]
     2025-10-19 17:36:03,335 - fvdb_reality_capture.tools._download_example_data.download_example_data - INFO - Dataset downloaded successfully.
     2025-10-19 17:36:03,335 - fvdb_reality_capture.tools._download_example_data.download_example_data - INFO - Extracting archive safety_park.zip to data/safety_park.
@@ -187,7 +187,7 @@ fvdb.viz.show()
 
 
 <video autoplay loop controls muted width="100%">
-    <source src="https://fvdb-data.s3.us-east-2.amazonaws.com/fvdb-reality-capture/view_sfm_scene.mp4" type="video/mp4" />
+    <source src="https://d184pg3x235vug.cloudfront.net/fvdb-reality-capture/view_sfm_scene.mp4" type="video/mp4" />
 </video>
 
 
@@ -243,7 +243,7 @@ visualize_sfm_scene(cleaned_sfm_scene, "Cleaned SfmScene", center_scene=False)
     Cleaned scene has 168661 points and 124 images
 
   <video autoplay loop controls muted width="100%">
-     <source src="https://fvdb-data.s3.us-east-2.amazonaws.com/fvdb-reality-capture/view_sfm_scene_cleaned.mp4" type="video/mp4" />
+     <source src="https://d184pg3x235vug.cloudfront.net/fvdb-reality-capture/view_sfm_scene_cleaned.mp4" type="video/mp4" />
   </video>
 
 Note how the cleaned up scene has fewer noisy points and is aligned with the coordinate axes of the viewer.
@@ -289,15 +289,15 @@ A [radiance field](https://radiancefields.com/) is a 3D scene representation tha
 
 <!-- The dominant representation for radiance fields is 3D Gaussian Splatting<sup>[1](#references)</sup>, which encodes the radiance field function as a sum of Gaussians. 3D Gaussians are parameterized by their means (positions), rotations, and scales. Additionally each Gaussian has an opacity value and a set of spherical harmonics that map the direction in which a Gaussian is viewed to a color. -->
 
-`fvdb_reality_capture` provides tools to reconstruct a 3D Gaussian Splat radiance field from an `SfmScene` using the optimized `GaussianSplat3d` data structure in the `fvdb-core` library. The resulting reconstruction algorithm is robust, performant, and production-ready.
+`fvdb_reality_capture` provides tools to reconstruct a 3D Gaussian Splat radiance field from an `SfmScene` using its optimized `GaussianSplat3d` data structure, backed by rendering kernels in the `fvdb-core` library. The resulting reconstruction algorithm is robust, performant, and production-ready.
 
-At a high level, reconstructing an `fvdb.GaussianSplat3d` from an `SfmScene` works as follows as follows. We initialize a set of 3D Gaussians directly using the `SfmScene`'s points. Then, we iteratively optimize the Gaussians in in two steps: First, we render images from the Gaussian splat by volume rendering the 3D gaussians using the algorithm first proposed in [\[1\]](#references). Second, we calculate a loss between the rendered images from the Gaussian Splat and the ground truth images in the `SfmScene`. Finally, we update the Gaussian's parameters to reduce this loss via gradient descent. During this optimization, we periodically add new Gaussians to capture regions with high detail, and remove Gaussians in regions of low detail. The figure below illustrates this procedure pictorially.
+At a high level, reconstructing an `frc.GaussianSplat3d` from an `SfmScene` works as follows. We initialize a set of 3D Gaussians directly using the `SfmScene`'s points. Then, we iteratively optimize the Gaussians in in two steps: First, we render images from the Gaussian splat by volume rendering the 3D gaussians using the algorithm first proposed in [\[1\]](#references). Second, we calculate a loss between the rendered images from the Gaussian Splat and the ground truth images in the `SfmScene`. Finally, we update the Gaussian's parameters to reduce this loss via gradient descent. During this optimization, we periodically add new Gaussians to capture regions with high detail, and remove Gaussians in regions of low detail. The figure below illustrates this procedure pictorially.
 
 <div>
-<img src="https://fvdb-data.s3.us-east-2.amazonaws.com/fvdb-reality-capture/doc_figures/fvdb_gs_opt.jpg" width="100%"/>
+<img src="https://d184pg3x235vug.cloudfront.net/fvdb-reality-capture/doc_figures/fvdb_gs_opt.jpg" width="100%"/>
 </div>
 
-The core API for Gaussian Splat reconstruction is the `fvdb_reality_capture.GaussianSplatReconstruction` class. It accepts an input `SfmScene` and optional config parameters, and produces an `fvdb.GaussianSplat3d` reconstructing the scene. Let's see how to use it below to reconstruct a Gaussian splat radiance field from our cleaned up scene.
+The core API for Gaussian Splat reconstruction is the `fvdb_reality_capture.GaussianSplatReconstruction` class. It accepts an input `SfmScene` and optional config parameters, and produces an `frc.GaussianSplat3d` reconstructing the scene. Let's see how to use it below to reconstruct a Gaussian splat radiance field from our cleaned up scene.
 
 
 ```python
@@ -318,20 +318,21 @@ runner.optimize()
 
 
 ## Visualize a Gaussian splat radiance field with `fvdb.viz`
-A major benefit of a 3D radiance fields is that we can render them continuously from any point in space in real time. Let's interactively visualize the reconstructed Gaussian Splat, examining the result from novel, freeform viewpoints. The viewer in `fvdb.viz` makes this straightforward by letting us visualize `fvdb.GaussianSplat3d` objects directly.
+A major benefit of 3D radiance fields is that we can render them continuously from any point in space in real time. Let's interactively visualize the reconstructed Gaussian Splat, examining the result from novel, freeform viewpoints. The viewer in `fvdb.viz` consumes a renderer-focused data contract, and `frc.gaussian_splat_to_view_data` adapts an `frc.GaussianSplat3d` to that contract without copying its tensors.
 
 
 ```python
 # Get the trained splat model from the reconstruction runner
-model: fvdb.GaussianSplat3d = runner.model
-# model, metadata = fvdb.GaussianSplat3d.from_ply("./reconstructed_model.ply")
+model: frc.GaussianSplat3d = runner.model
+# model, metadata = frc.GaussianSplat3d.from_ply("./reconstructed_model.ply")
 
 # Clear previous contents from the viewer
 # viewer.clear()
 
 # Add our splat model to the viewer
 scene = fvdb.viz.get_scene("Gaussian Splat Model Visualization")
-scene.add_gaussian_splat_3d("Reconstructed Gaussian Splat Radiance Field", model)
+view_data = frc.gaussian_splat_to_view_data(model)
+scene.add_gaussian_splat_3d("Reconstructed Gaussian Splat Radiance Field", view_data)
 
 scene.add_cameras(
     "Input Cameras",
@@ -352,20 +353,20 @@ fvdb.viz.show()
 
 
   <video autoplay loop controls muted width="100%">
-     <source src="https://fvdb-data.s3.us-east-2.amazonaws.com/fvdb-reality-capture/view_splats.mp4" type="video/mp4" />
+     <source src="https://d184pg3x235vug.cloudfront.net/fvdb-reality-capture/view_splats.mp4" type="video/mp4" />
   </video>
 
 
 
 ## Plot images and depth maps from a Gaussian Splat radiance field
-The `GaussianSplatReconstruction` class produces an `fvdb.GaussianSplat3d` object which encodes the radiance field. The `fvdb.GaussianSplat3d` class encodes a Gaussian splat radiance field and supports standard operations such as rendering images, depth maps, exporting to PLY, etc.
+The `GaussianSplatReconstruction` class produces an `frc.GaussianSplat3d` object which encodes the radiance field. The `frc.GaussianSplat3d` class encodes a Gaussian splat radiance field and supports standard operations such as rendering images, depth maps, exporting to PLY, etc.
 
 Let's see how to use this class directly to plot some re-rendered images from the optimed Gaussian splat and compare them to their ground truth counterparts. We'll also plot depth maps to visually inspect if the geometry of our reconstructed radiance field makes sense.
 
 
 ```python
 @torch.no_grad()
-def plot_reconstruction_results(model: fvdb.GaussianSplat3d, sfm_scene: frc.sfm_scene.SfmScene, image_id: int):
+def plot_reconstruction_results(model: frc.GaussianSplat3d, sfm_scene: frc.sfm_scene.SfmScene, image_id: int):
     # Get one of the images and its camera from the scene
     image_meta: frc.sfm_scene.SfmPosedImageMetadata = sfm_scene.images[image_id]
     camera_meta: frc.sfm_scene.SfmCameraMetadata = image_meta.camera_metadata
@@ -409,7 +410,7 @@ def plot_reconstruction_results(model: fvdb.GaussianSplat3d, sfm_scene: frc.sfm_
     plt.imshow(depth, cmap="turbo")
     plt.show()
 
-model: fvdb.GaussianSplat3d = runner.model
+model: frc.GaussianSplat3d = runner.model
 print(f"Reconstructed Gaussian Splat Model has {model.num_gaussians}, is on device {model.device}, and renders images with {model.num_channels} channels.")
 plot_reconstruction_results(model, cleaned_sfm_scene, image_id=8)
 plot_reconstruction_results(model, cleaned_sfm_scene, image_id=16)
@@ -431,25 +432,26 @@ plot_reconstruction_results(model, cleaned_sfm_scene, image_id=16)
 
 
 
-## Export a Gaussian Splat radiance field to PLY and USDZ
-You can save Gaussian Splat models to PLY and USDZ files using `fvdb_reality_capture`. This is useful for exporting your Gaussian Splats to be used in other applications, like [SuperSplat](https://superspl.at/editor/), [Blender with the 3DGS Addon](https://github.com/Kiri-Innovation/3dgs-render-blender-addon), or [NVIDIA's Isaac Sim](https://developer.nvidia.com/isaac/sim). Let's see how to do this below.
+## Export a Gaussian Splat radiance field to PLY and USD
+You can save Gaussian Splat models to PLY and USD (`.usdc` or `.usdz`) files using `fvdb_reality_capture`. This is useful for exporting your Gaussian Splats to be used in other applications, like [SuperSplat](https://superspl.at/editor/), [Blender with the 3DGS Addon](https://github.com/Kiri-Innovation/3dgs-render-blender-addon), or [NVIDIA's Isaac Sim](https://developer.nvidia.com/isaac/sim). Let's see how to do this below.
 
 Try going to [supersplat.at](https://superspl.at/editor/) and dragging the PLY saved below to try it out.
 
 
 ```python
-from fvdb_reality_capture.tools import export_splats_to_usdz
+from fvdb_reality_capture.tools import export_splats_to_usd
 
 # Save the model as a PLY file for viewing in external tools like SuperSplat
 model.save_ply("reconstructed_model.ply", metadata=runner.reconstruction_metadata)
 
-# Save the model as a USDZ file for viewing in tools like NVIDIA's Isaac Sim
-export_splats_to_usdz(model, out_path="reconstructed_model.usdz")
+# Save the model as a single-file USDC for viewing in tools like NVIDIA's Isaac Sim.
+# Pass usdz=True to instead package the export as a .usdz archive.
+export_splats_to_usd(model, out_path="reconstructed_model.usdc")
 ```
 
-    2025-10-19 17:42:54,717 - fvdb_reality_capture.tools._export_splats_to_usdz - INFO - Creating USD file containing NuRec model
-    2025-10-19 17:42:54,775 - fvdb_reality_capture.tools._export_splats_to_usdz - INFO - Model bounding box: min=[-184.37056 -157.57402  -40.16857], max=[165.56892 198.76385  88.72124]
-    2025-10-19 17:42:54,985 - fvdb_reality_capture.tools._export_splats_to_usdz - INFO - USDZ file created successfully at reconstructed_model.usdz
+    2025-10-19 17:42:54,717 - fvdb_reality_capture.tools._export_splats_to_usd - INFO - Creating ParticleField3DGaussianSplat at /World/reconstructed_model/gaussians
+    2025-10-19 17:42:54,775 - fvdb_reality_capture.tools._export_splats_to_usd - INFO -   Gaussians: 1,552,032
+    2025-10-19 17:42:54,985 - fvdb_reality_capture.tools._export_splats_to_usd - INFO - Wrote USD scene to reconstructed_model.usdc
 
 
 ## Reconstruct a mesh from a Gaussian Splat radiance field
@@ -464,11 +466,11 @@ Let's see how to reconstruct a mesh using the `fvdb_reality_capture.tools` modul
 
 ```python
 from fvdb_reality_capture.tools import mesh_from_splats
-import point_cloud_utils as pcu
+import trimesh
 
 # The truncation margin determines the width of the narrow band around the surface in which we compute the TSDF.
 # A larger margin will produce coarser voxels, while a smaller margin will produce finer voxels but may miss some surface details.
-# Here we pick a truncation margin of 0.25 world units in our scene.
+# Here we pick a truncation margin of 0.5 world units in our scene.
 truncation_margin = 0.5
 
 # This function returns a tensor of vertices, faces, and colors for the mesh.
@@ -476,8 +478,9 @@ truncation_margin = 0.5
 # and the colors have shape (num_vertices, 3). The colors are in the range [0, 1].
 v, f, c = mesh_from_splats(model, cleaned_sfm_scene.camera_to_world_matrices, cleaned_sfm_scene.projection_matrices, cleaned_sfm_scene.image_sizes, truncation_margin)
 
-# Save the mesh as a PLY file for viewing in external tools using point_cloud_utils (https://fwilliams.info/point-cloud-utils/) [3]
-pcu.save_mesh_vfc("reconstructed_mesh.ply", v.cpu().numpy(), f.cpu().numpy(), c.cpu().numpy())
+# Save the mesh as a PLY file for viewing in external tools using trimesh (https://trimesh.org/) [3]
+colors = (c.clamp(0.0, 1.0) * 255.0).to(torch.uint8).cpu().numpy()  # truncate to uint8 like frgs mesh-basic (trimesh would round floats)
+trimesh.Trimesh(vertices=v.cpu().numpy(), faces=f.cpu().numpy(), vertex_colors=colors, process=False).export("reconstructed_mesh.ply")
 
 print(f"Reconstructed mesh with {v.shape[0]:,} vertices and {f.shape[0]:,} faces")
 ```
@@ -495,7 +498,7 @@ Note how the final voxel count for tsdf fusion was over 140 million! The sparse 
 If you open the saved mesh in your favorite editor you get something like this:
 
 <div>
-<img src="https://fvdb-data.s3.us-east-2.amazonaws.com/fvdb-reality-capture/doc_figures/worse_mesh_recon.png" width="100%"/>
+<img src="https://d184pg3x235vug.cloudfront.net/fvdb-reality-capture/doc_figures/worse_mesh_recon.png" width="100%"/>
 </div>
 This looks good from far, but is far from good. The depth maps produced by Gaussian splats are generally pretty noisy. The result is that the TSDF fusion algorithm produces a bumpy surface like the one in the image above. Fortunately, we can do better, by estimating better depth maps from our splats.
 
@@ -508,11 +511,11 @@ Let's see how to use this function to do mesh reconstruction:
 
 ```python
 from fvdb_reality_capture.tools import mesh_from_splats_dlnr
-import point_cloud_utils as pcu
+import trimesh
 
 # The truncation margin determines the width of the narrow band around the surface in which we compute the TSDF.
 # A larger margin will produce coarser voxels, while a smaller margin will produce finer voxels but may miss some surface details.
-# Here we pick a truncation margin of 0.25 world units in our scene.
+# Here we pick a truncation margin of 0.5 world units in our scene.
 truncation_margin = 0.5
 
 # This function has virtually the same interface as `mesh_from_splats`.
@@ -521,8 +524,9 @@ truncation_margin = 0.5
 # and the colors have shape (num_vertices, 3). The colors are in the range [0, 1].
 v, f, c = mesh_from_splats_dlnr(model, cleaned_sfm_scene.camera_to_world_matrices, cleaned_sfm_scene.projection_matrices, cleaned_sfm_scene.image_sizes, truncation_margin)
 
-# Save the mesh as a PLY file for viewing in external tools using point_cloud_utils (https://fwilliams.info/point-cloud-utils/) [3]
-pcu.save_mesh_vfc("reconstructed_mesh_dlnr.ply", v.cpu().numpy(), f.cpu().numpy(), c.cpu().numpy())
+# Save the mesh as a PLY file for viewing in external tools using trimesh (https://trimesh.org/) [3]
+colors = (c.clamp(0.0, 1.0) * 255.0).to(torch.uint8).cpu().numpy()  # truncate to uint8 like frgs mesh-basic (trimesh would round floats)
+trimesh.Trimesh(vertices=v.cpu().numpy(), faces=f.cpu().numpy(), vertex_colors=colors, process=False).export("reconstructed_mesh_dlnr.ply")
 
 print(f"Reconstructed mesh with {v.shape[0]:,} vertices and {f.shape[0]:,} faces")
 ```
@@ -542,12 +546,12 @@ If you open the saved mesh in your favorite editor, you'll see something like th
 Details are preserved, and there isn't much noise in the reconstruction. In general, if you can afford the weight, you should stick to `fvdb_reality_capture.tools.mesh_from_splats_dlnr` for high quality mesh reconstructions.
 
 <div>
-<img src="https://fvdb-data.s3.us-east-2.amazonaws.com/fvdb-reality-capture/doc_figures/better_mesh_recon.png" width="100%"/>
+<img src="https://d184pg3x235vug.cloudfront.net/fvdb-reality-capture/doc_figures/better_mesh_recon.png" width="100%"/>
 </div>
 
 ## References
 * _\[1\] Kerbl, Kopanas et.al. - ["3D Gaussian Splatting
 for Real-Time Radiance Field Rendering"](https://repo-sam.inria.fr/fungraph/3d-gaussian-splatting/)_
 * _\[2\] Newcombe et.al. - ["KinectFusion: Real-Time Dense Surface Mapping and Tracking"](https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/ismar2011.pdf)_
-* _\[3\] Williams - [Point Cloud Utils](https://fwilliams.info/point-cloud-utils/)_
+* _\[3\] Dawson-Haggerty et al. - [trimesh](https://trimesh.org/)_
 * _\[4\] Zhao, Zhou et.al. - [High Frequency Stereo Matching](https://openaccess.thecvf.com/content/CVPR2023/papers/Zhao_High-Frequency_Stereo_Matching_Network_CVPR_2023_paper.pdf)_

@@ -2,8 +2,9 @@
 
 fVDB-Reality-Capture is a reality-capture toolbox built on top of [fVDB](https://fvdb-core.readthedocs.io). It
 provides high-level abstractions and APIs for common reality capture tasks, such as loading sensor data, reconstructing
-radiance fields, extracting meshes and point clouds, visualization, and exporting results across standard formats such
-as PLY and USDZ.
+radiance fields, learning scale-conditioned instance feature fields, extracting meshes and point clouds, visualization,
+and exporting results across standard formats such
+as PLY and USD (USDC/USDZ).
 
 By leveraging the power of fVDB, fVDB-Reality-Capture can scale reconstruction to very large or dense
 inputs, while maintaining high performance and low memory usage. *fVDB has 50% better throughput than gsplat in end-to-end training benchmarks and 30% lower runtime, while producing higher quality results and working out-of-the-box on a wide range of inputs*.
@@ -11,7 +12,7 @@ The videos below show large-scale reconstructions of complex scenes using fVDB-R
 
 
   <video autoplay loop controls muted width="100%">
-     <source src="https://fvdb-data.s3.us-east-2.amazonaws.com/fvdb-reality-capture/Large_World_480p.mp4" type="video/mp4" />
+     <source src="https://d184pg3x235vug.cloudfront.net/fvdb-reality-capture/Large_World_480p.mp4" type="video/mp4" />
   </video>
 
 ----
@@ -46,7 +47,7 @@ Next, build and install the fVDB library
 
 ```bash
 pushd fvdb-core
-./build.sh install verbose editor_force
+./build.sh install verbose
 popd
 ```
 

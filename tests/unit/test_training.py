@@ -3,17 +3,18 @@
 #
 import pathlib
 import tempfile
+import types
 import unittest
 from typing import Any
 from unittest.mock import patch
 
-import fvdb
 import numpy as np
 import torch
 
 import fvdb_reality_capture as frc
 from fvdb_reality_capture import radiance_fields
 from fvdb_reality_capture.radiance_fields.gaussian_splat_dataset import SfmDataset
+from fvdb_reality_capture.radiance_fields.gaussian_splat_reconstruction import _INIT_KNN_K, _INIT_MIN_POINTS
 
 
 class MockWriter(radiance_fields.GaussianSplatReconstructionBaseWriter):
@@ -30,7 +31,7 @@ class MockWriter(radiance_fields.GaussianSplatReconstructionBaseWriter):
     def save_checkpoint(self, global_step: int, checkpoint_name: str, checkpoint: dict[str, Any]) -> None:
         self.checkpoint_log.append((global_step, checkpoint_name, checkpoint))
 
-    def save_ply(self, global_step: int, ply_name: str, model: fvdb.GaussianSplat3d, metadata: dict[str, Any]) -> None:
+    def save_ply(self, global_step: int, ply_name: str, model: frc.GaussianSplat3d, metadata: dict[str, Any]) -> None:
         self.ply_log.append((global_step, ply_name))
 
     def save_image(self, global_step: int, image_name: str, image: torch.Tensor, jpeg_quality: int = 98) -> None:
@@ -194,6 +195,93 @@ class GaussianSplatReconstructionTests(unittest.TestCase):
         )
         expected_gamma = config.pose_opt_lr_decay ** (1.0 / expected_total_pose_steps)
         self.assertAlmostEqual(pose_adjust_scheduler.gamma, expected_gamma)
+
+    def _make_runner_without_render_backend(
+        self,
+        config: frc.radiance_fields.GaussianSplatReconstructionConfig,
+        optimizer_config: frc.radiance_fields.GaussianSplatOptimizerConfig,
+        device: str,
+    ) -> frc.radiance_fields.GaussianSplatReconstruction:
+        with patch(
+            "fvdb_reality_capture.radiance_fields.gaussian_splat_reconstruction.make_render_backend"
+        ) as make_render_backend:
+            make_render_backend.return_value.validate_scene_cameras.return_value = None
+            return frc.radiance_fields.GaussianSplatReconstruction.from_sfm_scene(
+                self.sfm_scene,
+                config=config,
+                optimizer_config=optimizer_config,
+                use_every_n_as_val=2,
+                device=device,
+            )
+
+    def test_num_steps_per_epoch_keeps_partial_batch(self):
+        from fvdb_reality_capture.radiance_fields.gaussian_splat_reconstruction import _num_steps_per_epoch
+
+        self.assertEqual(_num_steps_per_epoch(5, 1), 5)
+        self.assertEqual(_num_steps_per_epoch(8, 4), 2)
+        self.assertEqual(_num_steps_per_epoch(9, 4), 3)
+        self.assertEqual(_num_steps_per_epoch(3, 8), 1)
+
+    def test_means_lr_decay_uses_training_step_horizon(self):
+        optimizer_configs: list[tuple[str, frc.radiance_fields.GaussianSplatOptimizerConfig, str]] = [
+            ("default", frc.radiance_fields.GaussianSplatOptimizerConfig(), "cpu"),
+        ]
+        if torch.cuda.is_available():
+            optimizer_configs.append(("mcmc", frc.radiance_fields.GaussianSplatOptimizerMCMCConfig(), "cuda"))
+
+        for name, optimizer_config, device in optimizer_configs:
+            for batch_size in (1, 4):
+                with self.subTest(optimizer=name, batch_size=batch_size):
+                    config = frc.radiance_fields.GaussianSplatReconstructionConfig(
+                        max_epochs=2,
+                        batch_size=batch_size,
+                        eval_at_percent=[],
+                        save_at_percent=[],
+                        optimize_camera_poses=False,
+                    )
+                    runner = self._make_runner_without_render_backend(config, optimizer_config, device)
+
+                    num_steps_per_epoch = int(np.ceil(len(runner.training_dataset) / batch_size))
+                    expected_steps = config.max_epochs * num_steps_per_epoch
+                    expected_exponent = 0.01 ** (1.0 / expected_steps)
+                    self.assertAlmostEqual(
+                        runner.optimizer.state_dict()["means_lr_decay_exponent"], expected_exponent, places=12
+                    )
+
+    def test_means_lr_decay_horizon_respects_max_steps(self):
+        batch_size = 4
+        max_epochs = 2
+        probe_config = frc.radiance_fields.GaussianSplatReconstructionConfig(
+            max_epochs=max_epochs,
+            batch_size=batch_size,
+            eval_at_percent=[],
+            save_at_percent=[],
+            optimize_camera_poses=False,
+        )
+        probe = self._make_runner_without_render_backend(
+            probe_config, frc.radiance_fields.GaussianSplatOptimizerConfig(), "cpu"
+        )
+        epoch_steps = max_epochs * int(np.ceil(len(probe.training_dataset) / batch_size))
+
+        # The loop stops at max_epochs, so a larger max_steps cannot extend the horizon.
+        for max_steps, expected_steps in ((3, 3), (epoch_steps + 100, epoch_steps)):
+            with self.subTest(max_steps=max_steps):
+                config = frc.radiance_fields.GaussianSplatReconstructionConfig(
+                    max_epochs=max_epochs,
+                    max_steps=max_steps,
+                    batch_size=batch_size,
+                    eval_at_percent=[],
+                    save_at_percent=[],
+                    optimize_camera_poses=False,
+                )
+                runner = self._make_runner_without_render_backend(
+                    config, frc.radiance_fields.GaussianSplatOptimizerConfig(), "cpu"
+                )
+                self.assertAlmostEqual(
+                    runner.optimizer.state_dict()["means_lr_decay_exponent"],
+                    0.01 ** (1.0 / expected_steps),
+                    places=12,
+                )
 
     def test_from_state_dict_restores_cpu_loaded_legacy_pose_checkpoint_on_cuda(self):
         if not torch.cuda.is_available():
@@ -389,3 +477,72 @@ class GaussianSplatReconstructionTests(unittest.TestCase):
         self.assertEqual(
             len(writer.image_log), 3 * len(runner.validation_dataset) * 2
         )  # Two more images (predicted and ground truth) per validation view per eval
+
+    def test_init_model_duplicate_points_get_finite_scales(self):
+        if not torch.cuda.is_available():
+            self.skipTest("GaussianSplat3d initialization test requires CUDA")
+
+        # Four identical points: each one's 3 nearest neighbors are at distance 0, which would give log(0) = -inf
+        duplicates = np.zeros((4, 3), dtype=np.float64)
+        spread = np.array([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 1.0]], dtype=np.float64)
+        points = np.concatenate([duplicates, spread])
+        training_dataset = types.SimpleNamespace(
+            points=points, points_rgb=np.full((points.shape[0], 3), 128, dtype=np.uint8)
+        )
+        optimizer_config = frc.radiance_fields.GaussianSplatOptimizerConfig()
+
+        model = frc.radiance_fields.GaussianSplatReconstruction._init_model(
+            frc.radiance_fields.GaussianSplatReconstructionConfig(),
+            optimizer_config,
+            "cuda",
+            training_dataset,  # type: ignore
+        )
+
+        log_scales = model.log_scales.detach().cpu()
+        self.assertTrue(torch.isfinite(log_scales).all())
+        expected = float(np.log(np.sqrt(1e-7) * optimizer_config.initial_covariance_scale))
+        torch.testing.assert_close(log_scales[:4], torch.full((4, 3), expected))
+
+    def _init_model_from_points(self, points: np.ndarray):
+        training_dataset = types.SimpleNamespace(
+            points=points, points_rgb=np.full((points.shape[0], 3), 128, dtype=np.uint8)
+        )
+        return frc.radiance_fields.GaussianSplatReconstruction._init_model(
+            frc.radiance_fields.GaussianSplatReconstructionConfig(),
+            frc.radiance_fields.GaussianSplatOptimizerConfig(),
+            "cuda",
+            training_dataset,  # type: ignore
+        )
+
+    def test_init_model_fewer_than_knn_k_points_get_finite_scales(self):
+        if not torch.cuda.is_available():
+            self.skipTest("GaussianSplat3d initialization test requires CUDA")
+
+        # With fewer than _INIT_KNN_K points the kNN query returns inf for the missing neighbors,
+        # which would give inf scales
+        for num_points in range(_INIT_MIN_POINTS, _INIT_KNN_K):
+            points = np.arange(num_points * 3, dtype=np.float64).reshape(num_points, 3)
+            model = self._init_model_from_points(points)
+            self.assertTrue(torch.isfinite(model.log_scales).all(), f"non-finite log-scales for {num_points} points")
+
+    def test_init_model_rejects_too_few_points(self):
+        with self.assertRaises(ValueError):
+            self._init_model_from_points(np.zeros((_INIT_MIN_POINTS - 1, 3), dtype=np.float64))
+
+    def test_reconstruction_metadata_keeps_float64_normalization_transform(self):
+        # A georeference-sized translation: float32 spacing at these magnitudes is 0.125-0.5 m, so the .123 m parts
+        # are not representable
+        translation = np.eye(4)
+        translation[:3, 3] = [1100000.123, -4780000.123, 4050000.123]
+        scene = self.sfm_scene.apply_transformation_matrix(translation)
+
+        runner = frc.radiance_fields.GaussianSplatReconstruction.from_sfm_scene(
+            scene,
+            config=frc.radiance_fields.GaussianSplatReconstructionConfig(max_epochs=1, eval_at_percent=[]),
+            use_every_n_as_val=2,
+        )
+
+        normalization_transform = runner.reconstruction_metadata["normalization_transform"]
+        assert isinstance(normalization_transform, torch.Tensor)
+        self.assertEqual(normalization_transform.dtype, torch.float64)
+        np.testing.assert_array_equal(normalization_transform.numpy(), scene.transformation_matrix)

@@ -6,41 +6,36 @@ import pathlib
 from typing import Literal
 
 import torch
-from fvdb import CameraModel, GaussianSplat3d
-from fvdb.types import DeviceIdentifier, to_Mat33fBatch, to_Mat44fBatch, to_Vec2iBatch
+from fvdb.types import to_Mat33fBatch, to_Mat44fBatch, to_Vec2iBatch
 
-from fvdb_reality_capture.radiance_fields import GaussianSplatReconstruction
+from fvdb_reality_capture import GaussianSplat3d
+from fvdb_reality_capture.radiance_fields import (
+    GaussianSplatReconstruction,
+    load_splats_from_file,
+)
 from fvdb_reality_capture.sfm_scene import SfmScene
-from fvdb_reality_capture.tools import export_splats_to_usdz
+from fvdb_reality_capture.tools import export_splats_to_usd
+
+from ...enums import CameraModel
 
 DatasetType = Literal["colmap", "simple_directory", "e57"]
 NearFarUnits = Literal["absolute", "camera_extent", "median_depth"]
 
-
-def load_splats_from_file(path: pathlib.Path, device: DeviceIdentifier) -> tuple[GaussianSplat3d, dict]:
-    """
-    Load a PLY or a checkpoint file and metadata.
-    The metadata may contain camera information (if it was a PLY saved during training).
-    If so, we will add the camera views to the viewer.
-
-    Args:
-        path (pathlib.Path): Path to the PLY or checkpoint file.
-        device (DeviceIdentifier): Device to load the model onto.
-    Returns:
-        model (GaussianSplat3d): The loaded Gaussian Splat model.
-        metadata (dict): The metadata associated with the model.
-    """
-    if path.suffix.lower() == ".ply":
-        model, metadata = GaussianSplat3d.from_ply(path, device)
-    elif path.suffix.lower() in (".pt", ".pth"):
-        checkpoint = torch.load(path, map_location=device, weights_only=False)
-        runner = GaussianSplatReconstruction.from_state_dict(checkpoint, device=device)
-        model = runner.model
-        metadata = runner.reconstruction_metadata
-    else:
-        raise ValueError("Input path must end in .ply, .pt, or .pth")
-
-    return model, metadata
+# ``load_splats_from_file`` is implemented in the library layer (``radiance_fields``) because the
+# GARfVDB trainer's public resume API also needs it and must not depend on CLI internals. It is
+# re-exported here so the CLI's scene and model load/save helpers remain importable from one place. Listing it
+# in ``__all__`` marks the re-export as intentional so it is not stripped by an unused-import pass. Mesh and point
+# cloud file I/O lives in ``fvdb_reality_capture.tools._mesh_io``.
+__all__ = [
+    "DatasetType",
+    "NearFarUnits",
+    "load_camera_metadata",
+    "load_sfm_scene",
+    "load_splats_from_file",
+    "near_far_for_units",
+    "save_model_from_runner",
+    "save_model_from_splats",
+]
 
 
 def load_sfm_scene(path: pathlib.Path, dataset_type: DatasetType) -> SfmScene:
@@ -68,37 +63,37 @@ def load_sfm_scene(path: pathlib.Path, dataset_type: DatasetType) -> SfmScene:
 
 def save_model_from_runner(out_path: pathlib.Path, runner: GaussianSplatReconstruction) -> None:
     """
-    Save the model from the runner to the specified output path in either PLY or USDZ format
+    Save the model from the runner to the specified output path in either PLY or USD format
     depending on the file extension.
 
     Args:
-        out_path (pathlib.Path): Path to save the output file. Must end in .ply or .usdz.
+        out_path (pathlib.Path): Path to save the output file. Must end in .ply, .usdc, or .usdz.
         runner (GaussianSplatReconstruction): The runner containing the model to be saved.
     """
     if out_path.suffix.lower() == ".ply":
         runner.save_ply(out_path)
-    elif out_path.suffix.lower() == ".usdz":
-        runner.save_usdz(out_path)
+    elif out_path.suffix.lower() in (".usdc", ".usdz"):
+        runner.save_usd(out_path, usdz=out_path.suffix.lower() == ".usdz")
     else:
-        raise ValueError("Output path must end in .ply or .usdz")
+        raise ValueError("Output path must end in .ply, .usdc, or .usdz")
 
 
 def save_model_from_splats(out_path: pathlib.Path, model: GaussianSplat3d, metadata: dict) -> None:
     """
-    Save the given Gaussian Splat model to the specified output path in either PLY or USDZ format
+    Save the given Gaussian Splat model to the specified output path in either PLY or USD format
     depending on the file extension.
 
     Args:
-        out_path (pathlib.Path): Path to save the output file. Must end in .ply or .usdz.
+        out_path (pathlib.Path): Path to save the output file. Must end in .ply, .usdc, or .usdz.
         model (GaussianSplat3d): The Gaussian Splat model to be saved.
         metadata (dict): Metadata to be saved with the model.
     """
     if out_path.suffix.lower() == ".ply":
         model.save_ply(out_path, metadata)
-    elif out_path.suffix.lower() == ".usdz":
-        export_splats_to_usdz(model, str(out_path))
+    elif out_path.suffix.lower() in (".usdc", ".usdz"):
+        export_splats_to_usd(model, str(out_path), usdz=out_path.suffix.lower() == ".usdz")
     else:
-        raise ValueError("Output path must end in .ply or .usdz")
+        raise ValueError("Output path must end in .ply, .usdc, or .usdz")
 
 
 def near_far_for_units(

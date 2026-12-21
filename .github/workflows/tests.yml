@@ -1,16 +1,29 @@
 name: fvdb-reality-capture Unit Tests
 
+# ok-to-test.yml finds this workflow's held PR runs by this exact title,
+# together with the run's head commit, repository and branch, so keep it in
+# step with that file. It is built only from fields the PR author cannot
+# choose.
+# Push and manual runs keep a readable title.
+run-name: "${{ github.event_name == 'pull_request_target' && format('PR #{0} @ {1}', github.event.pull_request.number, github.event.pull_request.head.sha) || github.event.head_commit.message || github.workflow }}"
+
 on:
+  # No paths-ignore here: this workflow provides required status checks, and a
+  # workflow skipped via paths-ignore never reports them, leaving docs-only PRs
+  # blocked forever. Instead the check-changes job below detects docs-only
+  # changes and the expensive jobs are gated on it (reporting "skipped", which
+  # satisfies the required checks). The push trigger keeps paths-ignore since
+  # push builds are not required PR checks.
   pull_request_target:
+    # ready_for_review is not a default type; without it, marking a draft
+    # ready runs nothing until the next push.
+    types: [opened, synchronize, reopened, ready_for_review]
+    # Keep this list in step with the deployment-branch policies of the
+    # ci-trusted and ci-external-approval environments and with the
+    # repository's Actions policy for pull_request_target.
     branches:
-      - '**'
-    paths-ignore:
-        - 'CODEOWNERS'
-        - '**.md'
-        - 'debug/**'
-        - 'examples/**'
-        - 'notebooks/**'
-        - 'scripts/**'
+      - main
+      - 'release/**'
   push:
     branches:
       - main
@@ -33,40 +46,88 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+# Default for every job. id-token: write (AWS OIDC) is granted per job, only
+# to the runner start and stop jobs, so the build and unit-test jobs, which
+# run PR code, cannot request an OIDC token.
 permissions:
-  contents: read
-  deployments: read
-  pull-requests: read
-  issues: read
-  # Need ID token write permission to use OIDC
-  id-token: write
+  contents: read # checkout
+  pull-requests: read # dorny/paths-filter in check-changes.yml
 
 jobs:
+  # Approval gate. This workflow runs on pull_request_target, i.e. with this
+  # repository's secrets, OIDC identity and self-hosted runners. PRs from
+  # accounts without write access wait here until a maintainer approves the
+  # run; see approval-gate.yml. Every other job must depend on this one,
+  # directly or through its needs chain, so nothing privileged starts first.
+  #
+  # Draft PRs skip the gate, and through `needs` everything else, so nobody
+  # is asked to approve a run that would do nothing. Marking the PR ready
+  # triggers a new run.
+  approve:
+    name: Approval
+    if: github.event_name != 'pull_request_target' || github.event.pull_request.draft == false
+    permissions:
+      actions: read # approval-gate.yml reads the environment's protection rules
+      pull-requests: write # approval-gate.yml posts /ok-to-test instructions on external PRs
+    uses: ./.github/workflows/approval-gate.yml
+
+  # If the gate is rejected (or fails), every job below is skipped, and a
+  # skipped job satisfies a required status check. This job turns that into
+  # an explicit failure so a PR cannot look green when no tests ran. Add
+  # "Approval result" to the required checks on main.
+  #
+  # A draft PR skips the gate on purpose; that is reported as a pass here
+  # (a draft cannot be merged, and marking it ready starts a new run).
+  approval-result:
+    name: Approval result
+    needs: approve
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail unless the approval gate passed
+        env:
+          APPROVE_RESULT: ${{ needs.approve.result }}
+          IS_DRAFT: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.draft == true }}
+        run: |
+          if [ "$APPROVE_RESULT" = "skipped" ] && [ "$IS_DRAFT" = "true" ]; then
+            echo "Draft PR: the approval gate and all tests were skipped."
+            exit 0
+          fi
+          if [ "$APPROVE_RESULT" != "success" ]; then
+            echo "::error::Approval gate result was '${APPROVE_RESULT}'; no tests ran for this commit."
+            exit 1
+          fi
+          echo "Approval gate passed."
+
+  versions:
+    name: Load versions
+    needs: approve
+    uses: ./.github/workflows/load-versions.yml
+
+  # Detect whether the PR touches source files or only docs/non-code paths.
+  # The expensive build/test jobs are gated on this so docs-only PRs skip the
+  # work while still reporting the required status checks (skipped == passed).
+  # Needs pull-requests: read (granted at the workflow level above); see
+  # check-changes.yml. A caller that grants less fails to start.
+  check-changes:
+    needs: approve
+    uses: ./.github/workflows/check-changes.yml
+
   ##############################################################################
   # BUILD FVDB
   ##############################################################################
   start-build-runner:
     name: Start CPU-only EC2 runner for build
-    runs-on: ubuntu-latest
-    outputs:
-      label: ${{ steps.start-build-runner.outputs.label }}
-      ec2-instance-id: ${{ steps.start-build-runner.outputs.ec2-instance-id }}
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Start EC2 runner
-        id: start-build-runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: start
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          ec2-image-id: ami-0e14a711dad782a70
-          ec2-instance-type: m6a.8xlarge
-          subnet-id: subnet-03f2320d6e6e0005b
-          security-group-id: sg-0cd08bd89d6212223
+    needs: [check-changes, versions]
+    if: needs.check-changes.outputs.should_test == 'true'
+    permissions:
+      id-token: write # AWS OIDC
+    uses: ./.github/workflows/start-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      instance-type: m6a.8xlarge
+      az-config: ${{ needs.versions.outputs.aws-cpu-az-config }}
   fvdb-reality-capture-build:
     name: fvdb-reality-capture Build
     needs: start-build-runner # required to start the main job when the runner is ready
@@ -82,8 +143,9 @@ jobs:
       run:
         shell: bash -el {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0 # Fetch all history for all branches
           ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.ref || github.ref }}
           # For pull requests, this automatically checks out the merge commit
@@ -91,13 +153,23 @@ jobs:
 
       - name: Fetch PR branch
         if: github.event_name == 'pull_request_target'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           cd $GITHUB_WORKSPACE
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global --add safe.directory "$(pwd)"
-          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr_branch
+          git fetch origin "pull/${PR_NUMBER}/head:pr_branch"
+          # The approval gate approved the commit in the event payload. Refuse
+          # to build anything else: the PR head may have moved since.
+          FETCHED_SHA="$(git rev-parse pr_branch)"
+          if [ "$FETCHED_SHA" != "$PR_HEAD_SHA" ]; then
+            echo "::error::PR head moved since this run was triggered ($PR_HEAD_SHA -> $FETCHED_SHA). Re-run on the new commit."
+            exit 1
+          fi
 
       - name: Merge PR branch into base
         if: github.event_name == 'pull_request_target'
@@ -134,11 +206,32 @@ jobs:
           echo "fvdb_core_commit_hash=$FVDB_CORE_COMMIT_HASH" >> "$GITHUB_OUTPUT"
           popd
 
-      - name: Check if fvdb-core whl exists
-        uses: softwareforgood/check-artifact-v4-existence@v0
-        id: check_fvdb_core_wheel_artifact
+      # Reuse this run's fvdb-core wheel for this commit if one was already
+      # uploaded (for example by an earlier attempt). This used
+      # softwareforgood/check-artifact-v4-existence, but that composite action
+      # calls actions/download-artifact by tag, and the repository requires
+      # every action, nested ones included, to be pinned to a commit SHA, so
+      # the job failed at "Set up job". The same logic, inline: try the
+      # download and record whether it worked.
+      - name: Try to download an existing fvdb-core wheel
+        id: download_fvdb_core_wheel
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: fvdb-wheel-${{ steps.clone_fvdb_core.outputs.fvdb_core_commit_hash }} # Replace with the actual name of your artifact
+          name: fvdb-wheel-${{ steps.clone_fvdb_core.outputs.fvdb_core_commit_hash }}
+          path: fvdb-wheel-check/
+
+      - name: Check if fvdb-core whl exists
+        id: check_fvdb_core_wheel_artifact
+        env:
+          OUTCOME: ${{ steps.download_fvdb_core_wheel.outcome }}
+        run: |
+          rm -rf fvdb-wheel-check/
+          if [ "$OUTCOME" = success ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Log if fvdb-core wheel already exists
         if: steps.check_fvdb_core_wheel_artifact.outputs.exists == 'true'
@@ -147,7 +240,7 @@ jobs:
 
       - name: Set up fvdb-core conda env
         if: steps.check_fvdb_core_wheel_artifact.outputs.exists == 'false'
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
         with:
           post-cleanup: 'all'
           environment-name: fvdb_build
@@ -163,7 +256,7 @@ jobs:
 
       - name: Upload fvdb wheel
         if: steps.check_fvdb_core_wheel_artifact.outputs.exists == 'false'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fvdb-wheel-${{ steps.clone_fvdb_core.outputs.fvdb_core_commit_hash }}
           path: fvdb-core/dist/*.whl
@@ -174,21 +267,15 @@ jobs:
     needs:
       - start-build-runner # required to get output from the start-build-runner job
       - fvdb-reality-capture-build # required to wait when the main job is done
-    runs-on: ubuntu-latest
-    if: ${{ always() }} # required to stop the runner even if the error happened in the previous jobs
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Stop EC2 runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: stop
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          label: ${{ needs.start-build-runner.outputs.label }}
-          ec2-instance-id: ${{ needs.start-build-runner.outputs.ec2-instance-id }}
+    # Don't try to stop a runner that was never started (docs-only PRs skip start-build-runner).
+    if: ${{ always() && needs.start-build-runner.result != 'skipped' && needs.start-build-runner.outputs.ec2-instance-id != '' }}
+    permissions:
+      id-token: write # AWS OIDC
+    uses: ./.github/workflows/stop-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      label: ${{ needs.start-build-runner.outputs.label }}
+      ec2-instance-id: ${{ needs.start-build-runner.outputs.ec2-instance-id }}
 
 
   ##############################################################################
@@ -196,27 +283,14 @@ jobs:
   ##############################################################################
   start-tests-gpu-runner:
     name: Start EC2 GPU runner for tests
-    needs: fvdb-reality-capture-build
-    runs-on: ubuntu-latest
-    outputs:
-      label: ${{ steps.start-tests-gpu-runner.outputs.label }}
-      ec2-instance-id: ${{ steps.start-tests-gpu-runner.outputs.ec2-instance-id }}
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Start EC2 GPU runner
-        id: start-tests-gpu-runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: start
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          ec2-image-id: ami-0f5c0b65fde08ae43
-          ec2-instance-type: g6.xlarge # 4 CPU-core, L4 GPU
-          subnet-id: subnet-03f2320d6e6e0005b
-          security-group-id: sg-0cd08bd89d6212223
+    needs: [fvdb-reality-capture-build, versions]
+    permissions:
+      id-token: write # AWS OIDC
+    uses: ./.github/workflows/start-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      instance-type: g6.xlarge # 4 CPU-core, L4 GPU
+      az-config: ${{ needs.versions.outputs.aws-gpu-az-config }}
 
   ##############################################################################
   # RUN FVDB REALITY CAPTURE UNIT TESTS
@@ -224,6 +298,8 @@ jobs:
   fvdb-reality-capture-unit-tests:
     needs: start-tests-gpu-runner # required to start the main job when the runner is ready
     name: fvdb-reality-capture Unit Tests
+    # This job runs PR code. It has no id-token permission and assumes no AWS
+    # role: nothing in the tests uses AWS credentials.
     runs-on: ${{ needs.start-tests-gpu-runner.outputs.label }} # run the job on the newly created runner
     container:
       image: aswf/ci-openvdb:2024-clang17.2
@@ -235,8 +311,9 @@ jobs:
       run:
         shell: bash -el {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0 # Fetch all history for all branches
           ref: ${{ github.event_name == 'pull_request_target' && github.event.pull_request.base.ref || github.ref }}
           # For pull requests, this automatically checks out the merge commit
@@ -244,25 +321,29 @@ jobs:
 
       - name: Fetch PR branch
         if: github.event_name == 'pull_request_target'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           cd $GITHUB_WORKSPACE
           git config --global user.name "github-actions[bot]"
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global --add safe.directory "$(pwd)"
-          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr_branch
+          git fetch origin "pull/${PR_NUMBER}/head:pr_branch"
+          # The approval gate approved the commit in the event payload. Refuse
+          # to build anything else: the PR head may have moved since.
+          FETCHED_SHA="$(git rev-parse pr_branch)"
+          if [ "$FETCHED_SHA" != "$PR_HEAD_SHA" ]; then
+            echo "::error::PR head moved since this run was triggered ($PR_HEAD_SHA -> $FETCHED_SHA). Re-run on the new commit."
+            exit 1
+          fi
 
       - name: Merge PR branch into base
         if: github.event_name == 'pull_request_target'
         run: |
           cd $GITHUB_WORKSPACE
           git merge pr_branch
-
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
 
       - name: Clone fvdb-core
         id: clone_fvdb_core
@@ -276,7 +357,7 @@ jobs:
           popd
 
       - name: Set up fvdb Conda env
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
         with:
           cache-environment: false
           post-cleanup: 'all'
@@ -284,7 +365,7 @@ jobs:
           environment-file: fvdb-core/env/dev_environment.yml
 
       - name: Download fvdb-core wheel
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fvdb-wheel-${{ steps.clone_fvdb_core.outputs.fvdb_core_commit_hash }}
           path: ./dist
@@ -355,19 +436,12 @@ jobs:
     needs:
       - start-tests-gpu-runner # required to get output from the start-tests-gpu-runner job
       - fvdb-reality-capture-unit-tests # required to wait when the main job is done
-      #- fvdb-reality-capture-docs-test # required to wait when the main job is done
-    runs-on: ubuntu-latest
-    if: ${{ always() }} # required to stop the runner even if the error happened in the previous jobs
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Stop EC2 runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: stop
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          label: ${{ needs.start-tests-gpu-runner.outputs.label }}
-          ec2-instance-id: ${{ needs.start-tests-gpu-runner.outputs.ec2-instance-id }}
+    # Don't try to stop a runner that was never started (docs-only PRs skip start-tests-gpu-runner).
+    if: ${{ always() && needs.start-tests-gpu-runner.result != 'skipped' && needs.start-tests-gpu-runner.outputs.ec2-instance-id != '' }}
+    permissions:
+      id-token: write # AWS OIDC
+    uses: ./.github/workflows/stop-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      label: ${{ needs.start-tests-gpu-runner.outputs.label }}
+      ec2-instance-id: ${{ needs.start-tests-gpu-runner.outputs.ec2-instance-id }}

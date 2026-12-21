@@ -8,9 +8,9 @@ import cv2
 import numpy as np
 import pye57
 import tqdm
-from fvdb import CameraModel
 from scipy.spatial.transform import Rotation
 
+from ..enums import CameraModel
 from . import SfmCache, SfmCameraMetadata, SfmPosedImageMetadata
 
 
@@ -88,7 +88,7 @@ def _load_e57_scan(
                 scan["cartesianZ"],
             ],
             axis=1,
-        ).astype(np.float32)
+        ).astype(np.float64, copy=False)
 
         points_rgb = np.stack(
             [

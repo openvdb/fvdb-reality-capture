@@ -18,34 +18,26 @@ concurrency:
   group: gsplat-l4-tests
   cancel-in-progress: true
 
+# Read-only by default; only the runner start and stop calls get id-token.
 permissions:
   contents: read
-  id-token: write
 
 jobs:
+  versions:
+    name: Load versions
+    uses: ./.github/workflows/load-versions.yml
+
   start-gpu-runner:
+    permissions:
+      id-token: write # AWS OIDC, to start or stop the runner
     if: ${{ github.repository == 'openvdb/fvdb-reality-capture' }}
     name: Start L4 GPU runner
-    runs-on: ubuntu-latest
-    outputs:
-      label: ${{ steps.start-runner.outputs.label }}
-      ec2-instance-id: ${{ steps.start-runner.outputs.ec2-instance-id }}
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Start EC2 GPU runner
-        id: start-runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: start
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          ec2-image-id: ami-0f5c0b65fde08ae43
-          ec2-instance-type: g6.xlarge
-          subnet-id: subnet-03f2320d6e6e0005b
-          security-group-id: sg-0cd08bd89d6212223
+    needs: versions
+    uses: ./.github/workflows/start-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      instance-type: g6.xlarge
+      az-config: ${{ needs.versions.outputs.aws-gpu-az-config }}
 
   gsplat-tests:
     if: ${{ github.repository == 'openvdb/fvdb-reality-capture' }}
@@ -61,10 +53,12 @@ jobs:
       run:
         shell: bash -el {0}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Conda env
-        uses: mamba-org/setup-micromamba@v2
+        uses: mamba-org/setup-micromamba@f457c30a868e4760d3a6fcea5f25dc655b8edf39 # v3.2.1
         with:
           cache-environment: false
           post-cleanup: 'all'
@@ -72,12 +66,23 @@ jobs:
           environment-file: tests/benchmarks/comparative/docker/benchmark_environment.yml
 
       - name: Clone and build GSplat
+        env:
+          # Passed through the environment, not interpolated into the script:
+          # the input is free text from whoever dispatched the run.
+          GSPLAT_COMMIT: ${{ inputs.gsplat_commit }}
         run: |
           micromamba activate gsplat-test
           mkdir -p /workspace
-          GSPLAT_COMMIT="${{ inputs.gsplat_commit }}"
           git clone https://github.com/nerfstudio-project/gsplat.git /workspace/gsplat
-          cd /workspace/gsplat && git checkout "${GSPLAT_COMMIT}" && git submodule update --init --recursive
+          cd /workspace/gsplat
+          # Resolve the input to a commit before using it, so a value that git
+          # would read as an option (e.g. "-f") or that is not a commit fails
+          # here instead of building some other tree.
+          if ! SHA=$(git rev-parse --verify --quiet --end-of-options "${GSPLAT_COMMIT}^{commit}"); then
+            echo "::error::gsplat_commit is not a commit in gsplat: ${GSPLAT_COMMIT}"
+            exit 1
+          fi
+          git -c advice.detachedHead=false checkout --detach "$SHA" && git submodule update --init --recursive
           echo "GSplat commit: $(git rev-parse HEAD)"
           archs=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null \
                   | awk NF | sort -u | sed 's/$/+PTX/')
@@ -107,29 +112,22 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gsplat-l4-test-results-${{ github.run_id }}
           path: /tmp/gsplat_test_results.txt
           retention-days: 30
 
   stop-gpu-runner:
-    if: ${{ always() && github.repository == 'openvdb/fvdb-reality-capture' && needs.start-gpu-runner.result != 'skipped' }}
+    permissions:
+      id-token: write # AWS OIDC, to start or stop the runner
+    if: ${{ always() && github.repository == 'openvdb/fvdb-reality-capture' && needs.start-gpu-runner.result != 'skipped' && needs.start-gpu-runner.outputs.ec2-instance-id != '' }}
     name: Stop L4 GPU runner
     needs:
       - start-gpu-runner
       - gsplat-tests
-    runs-on: ubuntu-latest
-    steps:
-      - name: Configure AWS credentials
-        uses: aws-actions/configure-aws-credentials@v4
-        with:
-          role-to-assume: arn:aws:iam::420032683002:role/openvdb-fvdb-github-actions-role
-          aws-region: us-east-2
-      - name: Stop EC2 runner
-        uses: machulav/ec2-github-runner@v2.4.3
-        with:
-          mode: stop
-          github-token: ${{ secrets.EC2_RUNNERS_ACTION }}
-          label: ${{ needs.start-gpu-runner.outputs.label }}
-          ec2-instance-id: ${{ needs.start-gpu-runner.outputs.ec2-instance-id }}
+    uses: ./.github/workflows/stop-ec2-runner.yml
+    secrets: inherit # zizmor: ignore[secrets-inherit] the runner App key reaches the runner jobs this way; see start-ec2-runner.yml
+    with:
+      label: ${{ needs.start-gpu-runner.outputs.label }}
+      ec2-instance-id: ${{ needs.start-gpu-runner.outputs.ec2-instance-id }}

@@ -18,11 +18,14 @@ boto3
 msgpack
 numpy
 opencv-python-headless
+pycolmap>=3.11
 pyproj
 requests
+safetensors
 scikit-image
 scipy
 torch==2.8.0+cpu
 torchvision==0.23.0+cpu
 tqdm
+trimesh
 tyro

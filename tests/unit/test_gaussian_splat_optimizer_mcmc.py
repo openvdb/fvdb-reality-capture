@@ -6,14 +6,13 @@ import tempfile
 import unittest
 
 import torch
-from fvdb import GaussianSplat3d
 
 import fvdb_reality_capture as frc
+from fvdb_reality_capture import GaussianSplat3d
 from tests.unit.common import GettysburgGaussianSplatTestCase
 
 
 class GaussianSplatOptimizerMCMCTests(GettysburgGaussianSplatTestCase, unittest.TestCase):
-
     def test_defaults_match_mcmc_paper_initialization(self):
         config = frc.radiance_fields.GaussianSplatOptimizerMCMCConfig()
         self.assertEqual(config.initial_opacity, 0.5)

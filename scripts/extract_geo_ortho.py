@@ -13,7 +13,7 @@ from pyproj import Transformer
 from scipy.interpolate import griddata
 from splats_fvdb.training import SfmDataset
 
-from fvdb import CameraModel, GaussianSplat3d
+from fvdb_reality_capture import CameraModel, GaussianSplat3d
 
 
 def lonlat2UTM(lon, lat):
@@ -161,7 +161,6 @@ def write_geotiff(ortho, geot, srs_wkt, output_fname):
     ortho_ds.SetProjection(srs_wkt)
 
     for bc in range(nb):
-
         ortho_band = ortho_ds.GetRasterBand(bc + 1)
         ortho_band.SetNoDataValue(0)
         ortho_band.WriteArray(np.squeeze(ortho[:, :, bc]))

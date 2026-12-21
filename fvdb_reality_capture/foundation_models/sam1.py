@@ -63,7 +63,7 @@ class SAM1Model:
         box_nms_thresh: float = 0.7,
         min_mask_region_area: int = 100,
         output_mode: Literal["multi_scale"] = "multi_scale",
-        device: torch.device | str = "cuda",
+        device: torch.device | str = "cuda:0",
     ):
         """
         Initialize the SAM1 model.
@@ -82,8 +82,8 @@ class SAM1Model:
             device: Device to run on.
         """
         try:
-            from segment_anything import SamPredictor, sam_model_registry
             import segment_anything.utils.amg as sam1_amg
+            from segment_anything import SamPredictor, sam_model_registry
         except ImportError:
             raise ImportError(_SAM1_INSTALL_MSG) from None
 

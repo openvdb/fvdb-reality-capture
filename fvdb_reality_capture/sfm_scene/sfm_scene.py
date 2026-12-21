@@ -132,11 +132,15 @@ class SfmScene:
         self._logger = logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
         self._cameras = cameras
         self._images = list(images)
-        self._points = points
+        # Coordinates are always stored in float64. Georeferenced scenes (e.g. ECEF) have magnitudes of ~6.4e6 m,
+        # where float32 spacing is 0.125-0.5 m, enough to collapse distinct points onto each other.
+        self._points = np.asarray(points, dtype=np.float64)
         self._points_err = points_err
         self._points_rgb = points_rgb
-        self._transformation_matrix = transformation_matrix if transformation_matrix is not None else np.eye(4)
-        self._scene_bbox = scene_bbox
+        self._transformation_matrix = (
+            np.asarray(transformation_matrix, dtype=np.float64) if transformation_matrix is not None else np.eye(4)
+        )
+        self._scene_bbox = np.asarray(scene_bbox, dtype=np.float64) if scene_bbox is not None else None
         self._cache = cache
         self._attributes: dict[str, SceneAttribute] = dict(attributes) if attributes else {}
 
@@ -262,7 +266,7 @@ class SfmScene:
             - ``"world_to_camera"``: The world-to-camera transformation matrix.
             - ``"image_path"``: The path to the image file relative to the images directory.
 
-        - **points.ply**: A PLY file containing 3D points.
+        - **pointcloud.ply**: A PLY file containing 3D points.
 
         Args:
             data_path (str | pathlib.Path): The path to the data directory.
@@ -355,14 +359,14 @@ class SfmScene:
 
         cameras = {int(k): SfmCameraMetadata.from_state_dict(v) for k, v in state_dict["cameras"].items()}
         images = [SfmPosedImageMetadata.from_state_dict(img_dict, cameras) for img_dict in state_dict["images"]]
-        points = np.array(state_dict["points"], dtype=np.float32)
+        points = np.array(state_dict["points"], dtype=np.float64)
         points_err = np.array(state_dict["points_err"], dtype=np.float32)
         points_rgb = np.array(state_dict["points_rgb"], dtype=np.uint8)
         scene_bbox = (
-            np.array(state_dict["scene_bbox"], dtype=np.float32) if state_dict["scene_bbox"] is not None else None
+            np.array(state_dict["scene_bbox"], dtype=np.float64) if state_dict["scene_bbox"] is not None else None
         )
         transformation_matrix = (
-            np.array(state_dict["transformation_matrix"], dtype=np.float32)
+            np.array(state_dict["transformation_matrix"], dtype=np.float64)
             if state_dict["transformation_matrix"] is not None
             else None
         )
@@ -531,9 +535,9 @@ class SfmScene:
             # Compute the median distance from the SfmPoints seen by each camera to the position of the camera
             median_depth_per_camera = []
             for image_meta in self.images:
-                assert (
-                    image_meta.point_indices is not None
-                ), "SfmScene.has_visible_point_indices is True but image has no point indices"
+                assert image_meta.point_indices is not None, (
+                    "SfmScene.has_visible_point_indices is True but image has no point indices"
+                )
 
                 # Don't use cameras that don't see any points in the estimate
                 if len(image_meta.point_indices) == 0:
