@@ -275,7 +275,8 @@ class UndistortImages(BaseTransform):
             pbar = tqdm.tqdm(input_scene.images, unit="imgs", desc="Undistorting images")
             for image_meta in pbar:
                 image_filename = pathlib.Path(image_meta.image_path).name
-                image = cv2.imread(image_meta.image_path, cv2.IMREAD_UNCHANGED)
+                # 8-bit, as DownsampleImages: a 16-bit PNG read UNCHANGED saturates to white in the jpg
+                image = cv2.imread(image_meta.image_path, cv2.IMREAD_COLOR | cv2.IMREAD_IGNORE_ORIENTATION)
                 assert image is not None, f"Failed to load image {image_meta.image_path}"
                 pbar.set_description(f"Undistorting {image_filename}")
 
