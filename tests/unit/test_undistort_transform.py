@@ -214,6 +214,25 @@ class UndistortImagesTransformTests(unittest.TestCase):
         self.assertGreater(float(expected_image.mean()), 0.0)
         np.testing.assert_array_equal(saved_image, expected_image)
 
+    def test_downsample_images_ignores_exif_orientation(self):
+        scene, image, _ = self._make_scene(with_mask=False)
+        photo_path = scene.images[0].image_path
+        ok, encoded = cv2.imencode(".jpg", image)
+        self.assertTrue(ok)
+        # Insert an EXIF APP1 segment with Orientation = 6 (rotate 90 degrees): cv2 would rotate the pixels by default
+        exif = b"Exif\x00\x00MM\x00*\x00\x00\x00\x08\x00\x01\x01\x12\x00\x03\x00\x00\x00\x01\x00\x06\x00\x00\x00\x00\x00\x00"
+        app1 = b"\xff\xe1" + (len(exif) + 2).to_bytes(2, "big") + exif
+        data = encoded.tobytes()
+        with open(photo_path, "wb") as f:  # cv2 detects the format from the content, not the extension
+            f.write(data[:2] + app1 + data[2:])
+        self.assertEqual(cv2.imread(photo_path).shape[:2], (image.shape[1], image.shape[0]))  # rotated by default
+
+        transformed_scene = DownsampleImages(2)(scene)
+
+        saved_image = cv2.imread(transformed_scene.images[0].image_path, cv2.IMREAD_UNCHANGED)
+        assert saved_image is not None
+        self.assertEqual(saved_image.shape[:2], (image.shape[0] // 2, image.shape[1] // 2))
+
     def test_undistort_transform_can_be_composed_with_downsample_images(self):
         scene, _, _ = self._make_scene(distortion_coeffs=_packed_radtan5_coeffs())
         transformed_scene = Compose(UndistortImages(), DownsampleImages(2))(scene)
