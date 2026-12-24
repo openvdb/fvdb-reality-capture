@@ -198,6 +198,22 @@ class UndistortImagesTransformTests(unittest.TestCase):
         np.testing.assert_array_equal(saved_image, expected_image)
         np.testing.assert_array_equal(saved_mask, expected_mask)
 
+    def test_undistort_transform_reads_16_bit_photos_as_8_bit(self):
+        scene, image, _ = self._make_scene(distortion_coeffs=_packed_radtan5_coeffs(), with_mask=False)
+        photo_path = scene.images[0].image_path
+        # A different mask interpolation gives another cache folder, with the same remapped images
+        expected_scene = UndistortImages(image_type="jpg", mask_interpolation=cv2.INTER_NEAREST)(scene)
+
+        self.assertTrue(cv2.imwrite(photo_path, image.astype(np.uint16) * 257))
+        transformed_scene = UndistortImages(image_type="jpg")(scene)
+
+        expected_image = cv2.imread(expected_scene.images[0].image_path, cv2.IMREAD_UNCHANGED)
+        saved_image = cv2.imread(transformed_scene.images[0].image_path, cv2.IMREAD_UNCHANGED)
+        assert expected_image is not None
+        assert saved_image is not None
+        self.assertGreater(float(expected_image.mean()), 0.0)
+        np.testing.assert_array_equal(saved_image, expected_image)
+
     def test_undistort_transform_can_be_composed_with_downsample_images(self):
         scene, _, _ = self._make_scene(distortion_coeffs=_packed_radtan5_coeffs())
         transformed_scene = Compose(UndistortImages(), DownsampleImages(2))(scene)

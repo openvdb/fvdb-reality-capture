@@ -88,6 +88,18 @@ class GaussianSplatDatasetTests(unittest.TestCase):
         self.assertEqual(int(datum["camera_model"]), int(CameraModel.OPENCV_RADTAN_5))
         np.testing.assert_allclose(datum["distortion_coeffs"].numpy(), _packed_radtan5_coeffs())
 
+    def test_decode_image_reads_16_bit_photos_as_8_bit(self):
+        image = np.linspace(0, 255, 8 * 10 * 3).astype(np.uint8).reshape(8, 10, 3)
+        path_8_bit, path_16_bit = self.root / "photo_8.png", self.root / "photo_16.png"
+        self.assertTrue(cv2.imwrite(str(path_8_bit), image))
+        self.assertTrue(cv2.imwrite(str(path_16_bit), image.astype(np.uint16) * 257))
+
+        decoded_8_bit = SfmDataset._decode_image(str(path_8_bit))
+        decoded_16_bit = SfmDataset._decode_image(str(path_16_bit))
+
+        self.assertEqual(decoded_16_bit.dtype, torch.uint8)
+        self.assertTrue(torch.equal(decoded_16_bit, decoded_8_bit))
+
     def test_dataset_distortion_coeffs_do_not_alias_camera_metadata(self):
         scene, camera_metadata = self._make_scene()
 
