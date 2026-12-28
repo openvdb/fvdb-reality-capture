@@ -436,7 +436,8 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
             points_world = self._sfm_scene.points[image_meta.point_indices]  # (M, 3)
             points_cam = (world_to_camera_matrix[:3, :3] @ points_world.T + world_to_camera_matrix[:3, 3:4]).T  # (M, 3)
             points_proj = (projection_matrix @ points_cam.T).T  # (M, 3)
-            points = points_proj[:, :2] / points_proj[:, 2:3]  # (M, 2)
+            # cast before the in-image filter: a float64 pixel just below the image size rounds up to it in float32
+            points = (points_proj[:, :2] / points_proj[:, 2:3]).astype(np.float32)  # (M, 2)
             depths = points_cam[:, 2]  # (M,)
             if self.patch_size is not None:
                 points[:, 0] -= x
@@ -453,7 +454,7 @@ class SfmDataset(torch.utils.data.Dataset, Iterable):
             depths = depths[selector]
             median_depth = np.median(depths)
             data["median_depth"] = torch.tensor(median_depth).float()
-            data["sparse_depth_uv"] = torch.from_numpy(points).float()
+            data["sparse_depth_uv"] = torch.from_numpy(points)
             data["sparse_depth"] = torch.from_numpy(depths).float()
 
         for attr_name in self._load_attributes:
