@@ -16,6 +16,7 @@ from scipy.special import logit
 
 from fvdb_reality_capture.sfm_scene import SfmScene, SpatialScaleMode
 
+from ._private.split_randomness import filter_keys, update_child_keys_
 from .base_gaussian_splat_optimizer import (
     BaseGaussianSplatOptimizer,
     gaussian_scale_regularization_loss,
@@ -266,8 +267,11 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
     optimization. The tools here mostly follow the algorithm in the original Gaussian Splatting paper
     (https://arxiv.org/abs/2308.04079).
 
-    .. note:: You should not call the constructor of this class directly. Instead use :func:`from_model_and_config`
-              or :func:`from_state_dict`.
+    To control split offsets, call ``torch.manual_seed(seed)`` before creating the optimizer. The optimizer
+    reads ``torch.initial_seed()`` from the default CPU generator once at construction. Reseeding the CPU
+    generator later or calling ``torch.cuda.manual_seed(seed)`` at any time has no effect on these offsets.
+
+    .. note:: Use :func:`from_model_and_scene` or :func:`from_state_dict` to create the optimizer.
 
     """
 
@@ -286,8 +290,7 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         """
         Create a new ``GaussianSplatOptimizer`` instance from a model, optimizer and a config.
 
-        .. note:: You should not call this constructor directly.  Instead use :func:`from_model_and_config`
-                  or :func:`from_state_dict`.
+        .. note:: Use :func:`from_model_and_scene` or :func:`from_state_dict` to create the optimizer.
 
         Args:
             model (GaussianSplat3d): The ``GaussianSplat3d`` model to optimize.
@@ -301,7 +304,7 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         """
         if _private is not self.__PRIVATE__:
             raise RuntimeError(
-                "GaussianSplatOptimizer must be created using from_model_and_config() or from_state_dict()"
+                "GaussianSplatOptimizer must be created using from_model_and_scene() or from_state_dict()"
             )
         self._logger = logging.getLogger(f"{self.__class__.__module__}.{self.__class__.__name__}")
 
@@ -310,6 +313,12 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
 
         # How many times we've called refine() on this optimizer
         self._refine_count = refine_count
+
+        # Split keys live only for this optimizer's lifetime. On resume, the saved
+        # row order determines the starting keys for subsequent refinements.
+        self._split_seed = torch.initial_seed()
+        self._filter_count = 0
+        self._gaussian_keys = torch.arange(model.num_gaussians, dtype=torch.long, device=model.device)
 
         # A spatial scale for the scene used to interpret 3D scale thresholds in the config
         self._spatial_scale = spatial_scale
@@ -529,6 +538,7 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
             new_param.grad = param.grad[indices_or_mask] if param.grad is not None else None
             return new_param
 
+        selected_keys = filter_keys(self._gaussian_keys, indices_or_mask, self._split_seed, self._filter_count)
         self._model.set_state(
             means=_copy_param_and_grad(self._model.means),
             quats=_copy_param_and_grad(self._model.quats),
@@ -538,6 +548,8 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
             shN=_copy_param_and_grad(self._model.shN),
         )
         self._update_optimizer_params_and_state(lambda x: x[indices_or_mask])
+        self._gaussian_keys = selected_keys
+        self._filter_count += 1
 
     @torch.no_grad()
     def refine(self, zero_gradients: bool = True) -> dict[str, int]:
@@ -557,6 +569,10 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
           We split a Gaussian when its 3D size exceeds a threshold value and the gradient of its projected mean over
           time is high on average. In this case, a Gaussian is likely too large for the amount of detail it represents
           and should be split to capture detail in the image.
+
+          Each child's random offset depends on the initial seed, refinement number, parent key and
+          child ordinal. Changing which other Gaussians split leaves these draws unchanged. Loading a
+          checkpoint rebuilds keys from row order, so future offsets can differ from an uninterrupted run.
 
         **Deletion**: Removing a Gaussian from the scene.
 
@@ -625,24 +641,85 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         # Get indices of Gaussians which are preserved during refinement
         kept_indices = torch.where(~(is_split | is_deleted))[0]
 
-        duplicated_gaussians = self._compute_duplicated_gaussians(duplication_indices)
-        split_gaussians = self._compute_split_gaussians(split_indices)
+        num_kept = kept_indices.shape[0]
+        duplicated_source_indices = duplication_indices.repeat(self._config.insertion_duplication_factor - 1)
+        split_source_indices = split_indices.repeat(self._config.insertion_split_factor)
+        refined_source_indices = torch.cat([kept_indices, duplicated_source_indices, split_source_indices])
+        num_new_gaussians = duplicated_source_indices.shape[0] + split_source_indices.shape[0]
+        first_split_index = num_kept + duplicated_source_indices.shape[0]
 
-        def _cat_parameter(param: torch.Tensor, name: str) -> torch.Tensor:
-            ret = torch.cat([param[kept_indices], duplicated_gaussians[name], split_gaussians[name]], dim=0)
-            num_added_gaussians = duplicated_gaussians[name].shape[0] + split_gaussians[name].shape[0]
-            # If you want to preserve gradients, we'll do so by creating a new tensor and copying
-            # over the gradients of the kept parameters, and setting the gradients of the new parameters to zero.
+        # Gather keys once, then give each new child its own key in the same order as the repeated indices.
+        refined_keys = self._gaussian_keys[refined_source_indices]
+        if num_duplicated > 0:
+            duplicate_keys = refined_keys[num_kept:first_split_index].view(-1, num_duplicated)
+            update_child_keys_(duplicate_keys, self._split_seed, self._refine_count)
+
+        # Split positions are needed before the Morton sort. Defer the other parameter gathers until
+        # after sorting so the large tensors only move once.
+        refined_means = self._model.means[refined_source_indices]
+        split_log_scales = None
+        if num_split > 0:
+            split_keys = refined_keys[first_split_index:].view(-1, num_split)
+            split_means, split_log_scales = self._compute_split_means_and_log_scales(split_indices, split_keys)
+            refined_means[first_split_index:] = split_means
+
+        new_entry_mask = None
+        split_entry_mask = None
+        split_parameter_indices = None
+        if self._config.post_refinement_sort:
+            # Compute normalized Gaussian means in the range of [0, 1 << 21) and their Morton encoding. Apply the
+            # permutation to the compact source-index map before gathering the large model and Adam tensors. This avoids
+            # materializing the full refined state and then moving all of it a second time solely for sorting.
+            bbox_min = torch.min(refined_means, dim=0).values
+            bbox_max = torch.max(refined_means, dim=0).values
+            bbox_area = bbox_max - bbox_min
+            normalized_means = (refined_means - bbox_min) / bbox_area
+            ijks = (normalized_means * ((1 << 21) - 1)).to(torch.int32)
+            code = morton(ijks)
+            sort_indices = torch.argsort(code)
+
+            refined_means = refined_means[sort_indices]
+            refined_keys = refined_keys[sort_indices]
+            refined_source_indices = refined_source_indices[sort_indices]
+            if num_new_gaussians > 0:
+                new_entry_mask = sort_indices >= num_kept
+            if num_split > 0:
+                split_entry_mask = sort_indices >= first_split_index
+                split_parameter_indices = sort_indices[split_entry_mask] - first_split_index
+
+        def _zero_new_entries(tensor: torch.Tensor) -> None:
+            if num_new_gaussians == 0:
+                return
+            if new_entry_mask is None:
+                tensor[num_kept:].zero_()
+            else:
+                # A broadcast masked fill scans contiguous output shards and only writes new entries. Scattering to the
+                # Morton-ordered row indices could make every GPU write pages owned by every other GPU.
+                tensor.masked_fill_(new_entry_mask.view((-1,) + (1,) * (tensor.ndim - 1)), 0)
+
+        def _refine_parameter(param: torch.Tensor, name: str) -> torch.Tensor:
+            if name == "means":
+                ret = refined_means
+            else:
+                ret = param[refined_source_indices]
+
+            if name == "log_scales" and split_log_scales is not None:
+                if split_entry_mask is None:
+                    ret[first_split_index:] = split_log_scales
+                else:
+                    assert split_parameter_indices is not None
+                    ret[split_entry_mask] = split_log_scales[split_parameter_indices]
+            elif name == "logit_opacities" and self._config.opacity_updates_use_revised_formulation:
+                if new_entry_mask is None:
+                    ret[num_kept:] = self._compute_revised_opacities(refined_source_indices[num_kept:])
+                else:
+                    ret[new_entry_mask] = self._compute_revised_opacities(refined_source_indices[new_entry_mask])
+
+            # Preserve gradients for retained parameters when requested, but initialize gradients for new Gaussians to
+            # zero. The normal training path drops gradients during refinement.
             if param.grad is not None and not zero_gradients:
-                ret.grad = torch.cat(
-                    [
-                        param.grad[kept_indices],
-                        torch.zeros(1, *param.shape[1:], dtype=param.dtype, device=param.device).expand(
-                            num_added_gaussians, *param.shape[1:]
-                        ),
-                    ],
-                    dim=0,
-                )
+                ret.grad = param.grad[refined_source_indices]
+                _zero_new_entries(ret.grad)
             else:
                 ret.grad = None
             return ret
@@ -651,47 +728,24 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         # Reset it so we can start accumulating for the next refinement step
         self._model.reset_accumulated_gradient_state()
         self._model.set_state(
-            means=_cat_parameter(self._model.means, "means"),
-            quats=_cat_parameter(self._model.quats, "quats"),
-            log_scales=_cat_parameter(self._model.log_scales, "log_scales"),
-            logit_opacities=_cat_parameter(self._model.logit_opacities, "logit_opacities"),
-            sh0=_cat_parameter(self._model.sh0, "sh0"),
-            shN=_cat_parameter(self._model.shN, "shN"),
+            means=_refine_parameter(self._model.means, "means"),
+            quats=_refine_parameter(self._model.quats, "quats"),
+            log_scales=_refine_parameter(self._model.log_scales, "log_scales"),
+            logit_opacities=_refine_parameter(self._model.logit_opacities, "logit_opacities"),
+            sh0=_refine_parameter(self._model.sh0, "sh0"),
+            shN=_refine_parameter(self._model.shN, "shN"),
         )
 
         def update_state_function(x: torch.Tensor):
-            num_kept = kept_indices.shape[0]
-            num_added_gaussians = (
-                num_duplicated * (self._config.insertion_duplication_factor - 1)
-                + num_split * self._config.insertion_split_factor
-            )
-            ret = torch.cat(
-                [
-                    x[kept_indices],
-                    torch.zeros(1, *x.shape[1:], dtype=x.dtype, device=x.device).expand(
-                        num_added_gaussians, *x.shape[1:]
-                    ),
-                ],
-                dim=0,
-            )
+            ret = x[refined_source_indices]
+            _zero_new_entries(ret)
             return ret
 
         self._update_optimizer_params_and_state(update_state_function)
+        self._gaussian_keys = refined_keys
 
         if should_reset_opacities:
             self._reset_opacities()
-
-        # Compute normalized Gaussian means in the range of [0, 1 << 21) and their Morton encoding. Sort the Gaussians
-        # based on their respective Morton codes in order to maximize spatial locality and minimize fragmentation.
-        if self._config.post_refinement_sort:
-            bbox_min = torch.min(self._model.means, dim=0).values
-            bbox_max = torch.max(self._model.means, dim=0).values
-            bbox_area = bbox_max - bbox_min
-            normalized_means = (self._model.means - bbox_min) / (bbox_area)
-            ijks = (normalized_means * ((1 << 21) - 1)).to(torch.int32)
-            code = morton(ijks)
-            indices = torch.argsort(code)
-            self.filter_gaussians(indices)
 
         self._refine_count += 1
         self._logger.debug(
@@ -1022,136 +1076,26 @@ class GaussianSplatOptimizer(BaseGaussianSplatOptimizer):
         return torch.logit(1.0 - torch.sqrt(1.0 - safe_opacities))
 
     @torch.no_grad()
-    def _compute_duplicated_gaussians(self, duplication_indices: torch.Tensor) -> dict[str, torch.Tensor]:
-        """
-        Compute the new Gaussians to add by duplicating the Gaussians at the given indices.
-
-        Returns a dictionary containing the new Gaussians to add with keys:
-
-        * ``"means"``: The means of the new Gaussians of shape ``[(D-1)*M, 3]`` where ``D`` is the duplication
-        factor and ``M`` is the number of duplicated Gaussians.
-        * ``"quats"``: The quaternions of the new Gaussians of shape ``[(D-1)*M, 4]``.
-        * ``"log_scales"``: The log scales of the new Gaussians of shape ``[(D-1)*M, 3]``.
-        * ``"logit_opacities"``: The logit opacities of the new Gaussians of shape ``[(D-1)*M]``.
-        * ``"sh0"``: The SH0 coefficients of the new Gaussians of shape ``[(D-1)*M, 1, 3]``.
-        * ``"shN"``: The SHN coefficients of the new Gaussians of shape ``[(D-1)*M, K-1, 3]``.
-
-        Args:
-            duplication_indices (torch.Tensor): A 1D tensor of indices indicating which Gaussians to duplicate.
-
-        Returns:
-            duplicated_gaussian_parameters (dict[str, torch.Tensor]): A dictionary containing the new Gaussians to add.
-
-        """
-        duplication_factor = self._config.insertion_duplication_factor
-        if duplication_factor < 2:
-            raise ValueError("duplication_factor must be >= 2")
-
-        if duplication_indices.numel() == 0:
-            return {
-                "means": torch.empty((0, 3), device=self._model.device),
-                "quats": torch.empty((0, 4), device=self._model.device),
-                "log_scales": torch.empty((0, 3), device=self._model.device),
-                "logit_opacities": torch.empty((0,), device=self._model.device),
-                "sh0": torch.empty((0, 1, 3), device=self._model.device),
-                "shN": torch.empty((0, self._model.shN.shape[1], 3), device=self._model.device),
-            }
-
-        num_new_gaussians = duplication_factor - 1  # We already have one copy of each Gaussian in the model
-
-        means_to_add = self._model.means[duplication_indices].repeat(num_new_gaussians, 1)  # [(D-1)*M, 3]
-        log_scales_to_add = self._model.log_scales[duplication_indices].repeat(num_new_gaussians, 1)  # [(D-1)*M, 3]
-        quats_to_add = self._model.quats[duplication_indices].repeat(num_new_gaussians, 1)  # [(D-1)*M, 4]
-        sh0_to_add = self._model.sh0[duplication_indices].repeat(num_new_gaussians, 1, 1)  # [(D-1)*M, 1, 3]
-        shN_to_add = self._model.shN[duplication_indices].repeat(num_new_gaussians, 1, 1)  # [(D-1)*M, K-1, 3]
-
-        if self._config.opacity_updates_use_revised_formulation:
-            logit_opacities_to_add = self._compute_revised_opacities(duplication_indices)  # [M,]
-            logit_opacities_to_add = logit_opacities_to_add.repeat(num_new_gaussians)  # [(D-1)*M,]
-        else:
-            logit_opacities_to_add = self._model.logit_opacities[duplication_indices].repeat(
-                num_new_gaussians
-            )  # [(D-1)*M,]
-
-        return {
-            "means": means_to_add,
-            "quats": quats_to_add,
-            "log_scales": log_scales_to_add,
-            "logit_opacities": logit_opacities_to_add,
-            "sh0": sh0_to_add,
-            "shN": shN_to_add,
-        }
-
-    @torch.no_grad()
-    def _compute_split_gaussians(self, split_indices: torch.Tensor) -> dict[str, torch.Tensor]:
-        """
-        Compute the new Gaussians to add by splitting the Gaussians at the given indices.
-
-        Returns a dictionary containing the new Gaussians to add with keys:
-
-        - ``"means"``: The means of the new Gaussians of shape ``[S*M, 3]`` where ``S`` is the split factor
-        and ``M`` is the number of split Gaussians.
-        - ``"quats"``: The quaternions of the new Gaussians of shape ``[S*M, 4]``.
-        - ``"log_scales"``: The log scales of the new Gaussians of shape ``[S*M, 3]``.
-        - ``"logit_opacities"``: The logit opacities of the new Gaussians of shape ``[S*M]``.
-        - ``"sh0"``: The SH0 coefficients of the new Gaussians of shape ``[S*M, 1, 3]``.
-        - ``"shN"``: The SHN coefficients of the new Gaussians of shape ``[S*M, K-1, 3]``.
-
-        Args:
-            split_indices (torch.Tensor): A 1D tensor of indices indicating which Gaussians to split.
-
-        Returns:
-            dict[str, torch.Tensor]: A dictionary containing the new Gaussians to add.
-
-        """
+    def _compute_split_means_and_log_scales(
+        self, split_indices: torch.Tensor, split_keys: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Update split keys in place and compute the means and log scales of their children."""
         split_factor = self._config.insertion_split_factor
-        if split_indices.numel() == 0:
-            return {
-                "means": torch.empty((0, 3), device=self._model.device),
-                "quats": torch.empty((0, 4), device=self._model.device),
-                "log_scales": torch.empty((0, 3), device=self._model.device),
-                "logit_opacities": torch.empty((0,), device=self._model.device),
-                "sh0": torch.empty((0, 1, 3), device=self._model.device),
-                "shN": torch.empty((0, self._model.shN.shape[1], 3), device=self._model.device),
-            }
-        if split_factor < 2:
-            raise ValueError("split_factor must be >= 2")
+        noise = self._model.means.new_empty((*split_keys.shape, 3))
+        update_child_keys_(split_keys, self._split_seed, self._refine_count, noise=noise)
 
         split_scales = self._model.scales[split_indices]  # [M, 3]
         split_quats = nnf.normalize(self._model.quats[split_indices], dim=-1)  # [M, 4]
         rotmats = self._unit_quats_to_rotation_matrices(split_quats)  # [M, 3, 3]
-        split_mean_offsets = torch.einsum(
-            "nij,nj,bnj->bni",
-            rotmats,
-            split_scales,
-            torch.randn(split_factor, split_indices.shape[0], 3, device=self._model.device),
-        )  # [S, N, 3]
-
-        means_to_add = (self._model.means[split_indices] + split_mean_offsets).reshape(-1, 3)  # [S*M, 3]
-        quats_to_add = self._model.quats[split_indices].repeat(split_factor, 1)  # [S*M, 4]
-        sh0_to_add = self._model.sh0[split_indices].repeat(split_factor, 1, 1)  # [S*M, 1, 3]
-        shN_to_add = self._model.shN[split_indices].repeat(split_factor, 1, 1)  # [S*M, K-1, 3]
+        split_mean_offsets = torch.einsum("nij,nj,bnj->bni", rotmats, split_scales, noise)  # [S, M, 3]
+        split_means = (self._model.means[split_indices] + split_mean_offsets).reshape(-1, 3)  # [S*M, 3]
 
         # Scale down each split Gaussian's scale by a factor of 0.8 * split_factor to keep the
         # overall volume of the split Gaussians roughly the same as the original Gaussian.
         # The 0.8 factor comes from the original INRIA implementation, and was determined empirically.
         scales_denominator_factor = 0.8 * split_factor
-        log_scales_to_add = torch.log(split_scales / scales_denominator_factor).repeat(split_factor, 1)  # [S*M, 3]
-
-        if self._config.opacity_updates_use_revised_formulation:
-            logit_opacities_to_add = self._compute_revised_opacities(split_indices)  # [M,]
-            logit_opacities_to_add = logit_opacities_to_add.repeat(split_factor)  # [S*M]
-        else:
-            logit_opacities_to_add = self._model.logit_opacities[split_indices].repeat(split_factor)  # [S*M]
-
-        return {
-            "means": means_to_add,
-            "quats": quats_to_add,
-            "log_scales": log_scales_to_add,
-            "logit_opacities": logit_opacities_to_add,
-            "sh0": sh0_to_add,
-            "shN": shN_to_add,
-        }
+        split_log_scales = torch.log(split_scales / scales_denominator_factor).repeat(split_factor, 1)  # [S*M, 3]
+        return split_means, split_log_scales
 
     @staticmethod
     def _unit_quats_to_rotation_matrices(quaternions: torch.Tensor) -> torch.Tensor:
