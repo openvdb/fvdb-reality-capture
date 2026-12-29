@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798544011531,
+  "lastUpdate": 1798557234090,
   "repoUrl": "https://github.com/openvdb/fvdb-reality-capture",
   "entries": {
     "fvdb-reality-capture Benchmark with pytest-benchmark": [
@@ -31702,6 +31702,88 @@ window.BENCHMARK_DATA = {
           {
             "name": "garden/fvdb_mcmc - SSIM",
             "value": 0.8667,
+            "unit": ""
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matthew Cong",
+            "username": "matthewdcong",
+            "email": "1372750+matthewdcong@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1d1b7748d616288b7ba064fa454e2215e51f4d3f",
+          "message": "Fuse Morton sorting with Gaussian refinement and improve reproducibility of training runs (#394)\n\nThis PR fuses the post-refinement Morton sort with Gaussian refinement.\nWe already move the Gaussian parameters and Adam state when we prune,\nduplicate and split Gaussians. The Morton sort moves this data a second\ntime to keep neighboring Gaussians close together in memory. In\nparticular, when the model is sharded across GPUs, both operations can\nrequire transfers between GPUs. We now compute the Morton codes from the\nrefined Gaussian means. Then, we Morton sort the much smaller array of\nsource indices used during refinement. This allows us to gather the\nGaussian parameters and Adam state directly in Morton order and avoids\nhaving to move data (across GPUs) a second time.\n\nThe next change addresses the reproducibility of repeated Gaussian splat\ntraining runs. Prior to this change, the list of child Gaussians was\ngenerated and a per-child random offset was generated for each child.\nHowever, this implicitly couples the random Gaussian offsets because\nwhether or not an earlier Gaussian in the list splits changes the random\nsample that a subsequent Gaussian may receive. Instead, we now derive\neach child's random offset from the seed, refinement number, parent key,\nand child ordinal which maintains independence of each Gaussian's split\noffsets. That is, whether or not a prior Gaussian in the list splits\ndoes not affect the split distribution of a subsequent Gaussian's\nchildren in the list. On repeated 8 GPU reconstructions of the bonsai\nscene, mean absolute variation is 9.0× smaller for PSNR and 1.8× smaller\nfor SSIM.\n\n---------\n\nSigned-off-by: Matthew Cong <mcong@nvidia.com>",
+          "timestamp": "2026-12-28T19:07:56Z",
+          "url": "https://github.com/openvdb/fvdb-reality-capture/commit/1d1b7748d616288b7ba064fa454e2215e51f4d3f"
+        },
+        "date": 1798557232424,
+        "tool": "customBiggerIsBetter",
+        "benches": [
+          {
+            "name": "bicycle/fvdb_default - PSNR",
+            "value": 25.119,
+            "unit": "dB"
+          },
+          {
+            "name": "bicycle/fvdb_default - SSIM",
+            "value": 0.7457,
+            "unit": ""
+          },
+          {
+            "name": "bicycle/fvdb_mcmc - PSNR",
+            "value": 24.964,
+            "unit": "dB"
+          },
+          {
+            "name": "bicycle/fvdb_mcmc - SSIM",
+            "value": 0.7296,
+            "unit": ""
+          },
+          {
+            "name": "bonsai/fvdb_default - PSNR",
+            "value": 32.567,
+            "unit": "dB"
+          },
+          {
+            "name": "bonsai/fvdb_default - SSIM",
+            "value": 0.9566,
+            "unit": ""
+          },
+          {
+            "name": "bonsai/fvdb_mcmc - PSNR",
+            "value": 32.733,
+            "unit": "dB"
+          },
+          {
+            "name": "bonsai/fvdb_mcmc - SSIM",
+            "value": 0.9591,
+            "unit": ""
+          },
+          {
+            "name": "garden/fvdb_default - PSNR",
+            "value": 27.69,
+            "unit": "dB"
+          },
+          {
+            "name": "garden/fvdb_default - SSIM",
+            "value": 0.8658,
+            "unit": ""
+          },
+          {
+            "name": "garden/fvdb_mcmc - PSNR",
+            "value": 27.73,
+            "unit": "dB"
+          },
+          {
+            "name": "garden/fvdb_mcmc - SSIM",
+            "value": 0.8666,
             "unit": ""
           }
         ]
