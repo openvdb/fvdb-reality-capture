@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1797867159636,
+  "lastUpdate": 1798544011531,
   "repoUrl": "https://github.com/openvdb/fvdb-reality-capture",
   "entries": {
     "fvdb-reality-capture Benchmark with pytest-benchmark": [
@@ -21108,6 +21108,133 @@ window.BENCHMARK_DATA = {
             "unit": "iter/sec",
             "range": "stddev: 0.00022259859225938264",
             "extra": "mean: 12.623419159108483 msec\nrounds: 88"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "name": "Matthew Cong",
+            "username": "matthewdcong",
+            "email": "1372750+matthewdcong@users.noreply.github.com"
+          },
+          "committer": {
+            "name": "GitHub",
+            "username": "web-flow",
+            "email": "noreply@github.com"
+          },
+          "id": "1d1b7748d616288b7ba064fa454e2215e51f4d3f",
+          "message": "Fuse Morton sorting with Gaussian refinement and improve reproducibility of training runs (#394)\n\nThis PR fuses the post-refinement Morton sort with Gaussian refinement.\nWe already move the Gaussian parameters and Adam state when we prune,\nduplicate and split Gaussians. The Morton sort moves this data a second\ntime to keep neighboring Gaussians close together in memory. In\nparticular, when the model is sharded across GPUs, both operations can\nrequire transfers between GPUs. We now compute the Morton codes from the\nrefined Gaussian means. Then, we Morton sort the much smaller array of\nsource indices used during refinement. This allows us to gather the\nGaussian parameters and Adam state directly in Morton order and avoids\nhaving to move data (across GPUs) a second time.\n\nThe next change addresses the reproducibility of repeated Gaussian splat\ntraining runs. Prior to this change, the list of child Gaussians was\ngenerated and a per-child random offset was generated for each child.\nHowever, this implicitly couples the random Gaussian offsets because\nwhether or not an earlier Gaussian in the list splits changes the random\nsample that a subsequent Gaussian may receive. Instead, we now derive\neach child's random offset from the seed, refinement number, parent key,\nand child ordinal which maintains independence of each Gaussian's split\noffsets. That is, whether or not a prior Gaussian in the list splits\ndoes not affect the split distribution of a subsequent Gaussian's\nchildren in the list. On repeated 8 GPU reconstructions of the bonsai\nscene, mean absolute variation is 9.0× smaller for PSNR and 1.8× smaller\nfor SSIM.\n\n---------\n\nSigned-off-by: Matthew Cong <mcong@nvidia.com>",
+          "timestamp": "2026-12-28T19:07:56Z",
+          "url": "https://github.com/openvdb/fvdb-reality-capture/commit/1d1b7748d616288b7ba064fa454e2215e51f4d3f"
+        },
+        "date": 1798544009902,
+        "tool": "pytest",
+        "benches": [
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00000664]",
+            "value": 7197.45285169143,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000011240279782005785",
+            "extra": "mean: 138.938041082825 usec\nrounds: 6645"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00000664]",
+            "value": 892.2814216102206,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000037078117806103136",
+            "extra": "mean: 1.1207226507029466 msec\nrounds: 1002"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00000664]",
+            "value": 807.4590884829931,
+            "unit": "iter/sec",
+            "range": "stddev: 0.000026888840212062523",
+            "extra": "mean: 1.2384528383707234 msec\nrounds: 761"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00000664]",
+            "value": 203.37914012146246,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005849136165408442",
+            "extra": "mean: 4.916925105508747 msec\nrounds: 1924"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00006640]",
+            "value": 339.86749380572223,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0005113935583485452",
+            "extra": "mean: 2.9423231648379646 msec\nrounds: 6461"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00006640]",
+            "value": 148.21011770179015,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00008966693184365369",
+            "extra": "mean: 6.747177692767742 msec\nrounds: 166"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00006640]",
+            "value": 103.29556227809171,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00007216151586254969",
+            "extra": "mean: 9.680957999994288 msec\nrounds: 104"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00006640]",
+            "value": 28.797958243625764,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0040145533229972875",
+            "extra": "mean: 34.72468400503162 msec\nrounds: 1787"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_project_gaussians[garden-00016600]",
+            "value": 276.26261886680516,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0006233810955687942",
+            "extra": "mean: 3.619744155405011 msec\nrounds: 6615"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_render_gaussians[garden-00016600]",
+            "value": 110.71276928967241,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00013313595145030593",
+            "extra": "mean: 9.032381778686865 msec\nrounds: 122"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward[garden-00016600]",
+            "value": 79.14203337088428,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00006670027904369324",
+            "extra": "mean: 12.635510580246123 msec\nrounds: 81"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_backward[garden-00016600]",
+            "value": 22.381281828437075,
+            "unit": "iter/sec",
+            "range": "stddev: 0.005243572349589495",
+            "extra": "mean: 44.680193371651576 msec\nrounds: 1757"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00000664]",
+            "value": 761.6202121138343,
+            "unit": "iter/sec",
+            "range": "stddev: 0.0000326536791063678",
+            "extra": "mean: 1.3129903646130343 msec\nrounds: 842"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00006640]",
+            "value": 101.90170660222694,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00016102475537392816",
+            "extra": "mean: 9.813378336277504 msec\nrounds: 113"
+          },
+          {
+            "name": "tests/benchmarks/test_3dgs.py::test_forward_mcmc[garden-00016600]",
+            "value": 79.49732778476456,
+            "unit": "iter/sec",
+            "range": "stddev: 0.00018869525987569899",
+            "extra": "mean: 12.579039168554884 msec\nrounds: 89"
           }
         ]
       }
